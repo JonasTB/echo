@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -221,6 +222,92 @@ class Cli(Base):
         self.assertNotIn("Traceback", err)
         self.assertIn("IDLE", text)
         self.assertIn("IDLE -> WORKING", text)
+
+
+class Live(Base):
+    """--live: só ~/.claude/sessions do HOME; HOME sintético, nunca o real."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.d / "home"
+        self.sessions = self.home / ".claude" / "sessions"
+        self.sessions.mkdir(parents=True)
+
+    def run_live(self, *args):
+        e = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", HOME=str(self.home))
+        return subprocess.run([sys.executable, str(ROOT / "echo_observer.py"), *args], capture_output=True, text=True, env=e, timeout=30)
+
+    def test_live_and_dir_are_mutually_exclusive_and_dir_still_refuses_real_path(self):
+        self.assertEqual(self.run_live("--live", "--dir", str(self.d)).returncode, 2)
+        write(self.sessions, os.getpid(), status="busy", statusUpdatedAt=int(time.time() * 1000))
+        r = self.run_live("--dir", str(self.sessions))
+        self.assertEqual((r.returncode, r.stdout), (3, ""))
+
+    def test_live_reads_default_dir_with_opaque_labels_and_no_extras(self):
+        write(self.sessions, os.getpid(), status="busy", statusUpdatedAt=int(time.time() * 1000), extra="CONTEUDO-BRUTO")
+        write(self.sessions, 100, status="busy", statusUpdatedAt=int(time.time() * 1000))   # pid morto: fora
+        r = self.run_live("--live")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("WORKING", r.stdout)
+        self.assertIn("1 sessão", r.stdout)
+        self.assertIn(eo.ATTRIBUTION, r.stdout)
+        for forbidden in (SECRET, "CONTEUDO-BRUTO", "aaaaaaaa", "/home/x", str(self.home)):
+            self.assertNotIn(forbidden, r.stdout + r.stderr)
+
+    def test_live_keeps_entry_protections(self):
+        write(self.sessions, os.getpid(), status="idle", statusUpdatedAt=int(time.time() * 1000))
+        write(self.sessions, 101, padding="x" * (eo.MAX_BYTES + 10))
+        (self.sessions / "102.json").write_text('{"pid": 102, "oops')
+        with tempfile.TemporaryDirectory(prefix="echo-test-alvo-") as other:
+            (Path(other) / "alvo.txt").write_text(json.dumps({"pid": 103}))
+            os.symlink(Path(other) / "alvo.txt", self.sessions / "103.json")
+            r = self.run_live("--live")
+        self.assertIn("1 sessão(ões); 3 arquivo(s) ignorado(s)", r.stdout)
+
+    def test_live_refuses_symlinked_chain_and_missing_dir_without_leaking_paths(self):
+        with tempfile.TemporaryDirectory(prefix="echo-test-alvo-") as other:
+            write(Path(other), os.getpid(), cwd="/x/" + SECRET)
+            (self.home / ".claude" / "sessions").rmdir()
+            os.symlink(other, self.sessions)                      # sessions -> outro lugar
+            r = self.run_live("--live")
+            self.assertEqual((r.returncode, r.stdout), (3, ""))
+            self.sessions.unlink()
+            claude = self.home / ".claude"
+            claude.rmdir()
+            os.symlink(other, claude)                             # .claude -> outro lugar
+            r2 = self.run_live("--live")
+            self.assertEqual((r2.returncode, r2.stdout), (3, ""))
+            claude.unlink()
+        r3 = self.run_live("--live")                              # nada existe
+        self.assertEqual((r3.returncode, r3.stdout), (2, ""))
+        for r in (r, r2, r3):
+            self.assertNotIn(SECRET, r.stderr)
+            self.assertNotIn(str(self.home), r.stderr)
+
+    def test_live_fails_safe_without_required_controls_or_wrong_owner(self):
+        write(self.sessions, os.getpid(), status="busy", statusUpdatedAt=int(time.time() * 1000))
+        for patch in (mock.patch.object(os, "supports_dir_fd", set()), mock.patch.object(os, "geteuid", return_value=os.geteuid() + 1)):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, {"HOME": str(self.home)}), patch, mock.patch.object(sys, "stderr", err):
+                code = eo.main(["--live"], out=out)
+            self.assertEqual((code, out.getvalue()), (3, ""))
+            self.assertNotIn(str(self.home), err.getvalue())
+
+    def test_live_reads_the_validated_descriptor_even_if_the_path_changes_afterwards(self):
+        write(self.sessions, os.getpid(), status="busy", statusUpdatedAt=int(time.time() * 1000))
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+            fd = eo._open_live_dir()
+        try:
+            self.assertEqual(len(eo.read_claude_sessions(None, dir_fd=fd)[0]), 1)
+            with tempfile.TemporaryDirectory(prefix="echo-test-alvo-") as other:
+                write(Path(other), os.getpid(), status="idle", sessionId="outro-lugar-0001", statusUpdatedAt=int(time.time() * 1000))
+                write(Path(other), os.getppid(), status="idle", sessionId="outro-lugar-0002", statusUpdatedAt=int(time.time() * 1000))
+                self.sessions.rename(self.home / ".claude" / "antigo")
+                os.symlink(other, self.sessions)                  # o caminho agora aponta para outro lugar
+                sessions, _ = eo.read_claude_sessions(None, dir_fd=fd)    # segunda leitura, mesmo descritor
+        finally:
+            os.close(fd)
+        self.assertEqual([(s.session_id[:8], s.state) for s in sessions], [("aaaaaaaa", eo.WORKING)])
 
 
 if __name__ == "__main__":
