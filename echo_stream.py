@@ -1,0 +1,255 @@
+"""Echo: pipeline animado do Mission Control (aquisição a 1 s || desenho e envio a 15/10 FPS).
+
+Duas partes independentes, ligadas só por UM slot com o retrato mais recente (imutável, sem fila):
+  - Acquirer (thread): lê a atividade do canal no SQLite existente (consulta curta, conexão nova a cada leitura,
+    nunca compartilhada) e publica um Snapshot. Não depende do envio à tela.
+  - laço de quadros (thread principal, o ÚNICO que fala com a tela): pega o retrato mais recente, aplica transições aos
+    Animadores só quando o retrato muda, desenha e envia. Quadro estático idêntico não é reenviado. Prazo vencido
+    (envio lento) é descartado, nunca acumulado.
+Ctrl-C ou falha: para a aquisição (join), envia um quadro "ECHO ENCERRADO" e libera a interface. Métricas só agregadas,
+sem IDs, nomes ou conteúdo.
+"""
+import json
+import math
+import os
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable, Dict, FrozenSet, List, Optional
+
+import echo_demo as ed
+import echo_mascots as em
+import echo_observer as eo
+
+WINDOW_S = 5.0
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    working: FrozenSet[str]          # IDs internos com turno running (nunca impressos)
+    banner: Optional[str] = None     # aviso quando a fonte está indisponível/mudou
+    fatal: Optional[int] = None      # código de saída quando a aquisição não pode continuar
+    message: str = ""
+
+
+class Latest:
+    """Slot único: guarda só o último valor publicado (trocado de uma vez, sob trava)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._value = None
+
+    def put(self, value) -> None:
+        with self._lock:
+            self._value = value
+
+    def get(self):
+        with self._lock:
+            return self._value
+
+
+class Acquirer(threading.Thread):
+    """Leituras de atividade a cada `interval` s, com recuo até 5 s quando a fonte falha; independentes do envio."""
+
+    def __init__(self, cid: str, ids: List[str], gen0, interval: float, slot: Latest, stop: threading.Event,
+                 read: Optional[Callable] = None, clock: Callable[[], float] = time.monotonic):
+        super().__init__(name="echo-acquirer", daemon=True)
+        self.cid, self.ids, self.gen0, self.interval, self.slot, self.stop_event = cid, ids, gen0, interval, slot, stop
+        self.read, self.clock = read or eo.read_channel_activity, clock
+        self.starts: List[float] = []     # instante (monotônico) em que cada leitura começou
+        self.fails = 0
+
+    def step(self) -> bool:
+        """Uma leitura e uma publicação. False se não dá para continuar (o retrato publicado diz o código)."""
+        self.starts.append(self.clock())
+        try:
+            gen, working = self.read(self.cid, self.ids)
+            self.fails = 0
+            if gen != self.gen0:
+                self.slot.put(Snapshot(frozenset(), "FONTE MUDOU: composição pode estar defasada; reinicie o Echo"))
+            else:
+                self.slot.put(Snapshot(frozenset(working)))
+        except eo.SourceUnavailable:
+            self.fails += 1
+            self.slot.put(Snapshot(frozenset(), "FONTE INDISPONÍVEL: dados anteriores ocultados"))
+        except PermissionError:
+            self.slot.put(Snapshot(frozenset(), fatal=3, message="recusado: caminho do banco do OpenBot sem os controles exigidos."))
+            return False
+        except eo.SourceError as e:
+            self.slot.put(Snapshot(frozenset(), fatal=5, message="erro: %s." % e))
+            return False
+        return True
+
+    def delay(self) -> float:
+        return self.interval if not self.fails else min(ed.BACKOFF_MAX_S, self.interval * 2 ** self.fails)
+
+    def run(self) -> None:
+        while not self.stop_event.is_set():
+            if not self.step():
+                return
+            self.stop_event.wait(self.delay())
+
+
+def _pct(values: List[float], p: float) -> Optional[float]:
+    if not values:
+        return None
+    ordered = sorted(values)
+    return round(ordered[min(len(ordered) - 1, int(len(ordered) * p))], 2)
+
+
+def rss_mb() -> Optional[float]:
+    """RSS atual deste processo (ps -o rss, só do próprio PID); None se indisponível."""
+    try:
+        out = subprocess.run(["/bin/ps", "-o", "rss=", "-p", str(os.getpid())], capture_output=True, text=True, timeout=2)
+        return round(int(out.stdout.strip()) / 1024, 1)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+class Metrics:
+    """Indicadores agregados da demo: sem IDs, nomes ou conteúdo. `accepted` conta quadros aceitos pelo driver (proxy do
+    USB; NÃO é a taxa visual percebida na tela)."""
+
+    def __init__(self, clock: Callable[[], float], emit: Optional[Callable[[str], None]] = None,
+                 cpu: Callable[[], float] = time.process_time, rss: Callable[[], Optional[float]] = rss_mb):
+        self.clock, self.emit, self.cpu, self.rss = clock, emit, cpu, rss
+        self.t0 = self.win_t = clock()
+        self.cpu0 = self.win_cpu = cpu()
+        self.accepted = self.win_accepted = self.dropped = self.win_dropped = self.changes = self.win_changes = 0
+        self.render_ms: List[float] = []
+        self.send_ms: List[float] = []
+        self.win_render: List[float] = []
+        self.win_send: List[float] = []
+        self.win_reads = 0
+        self.windows: List[dict] = []
+
+    def frame(self, render_ms: float, send_ms: float) -> None:
+        self.accepted += 1
+        self.win_accepted += 1
+        self.render_ms.append(render_ms)
+        self.send_ms.append(send_ms)
+        self.win_render.append(render_ms)
+        self.win_send.append(send_ms)
+
+    def drop(self, n: int) -> None:
+        self.dropped += n
+        self.win_dropped += n
+
+    def change(self) -> None:
+        self.changes += 1
+        self.win_changes += 1
+
+    def sample(self, now: float, reads: List[float]) -> Optional[dict]:
+        dt = now - self.win_t
+        if dt < WINDOW_S:
+            return None
+        cpu = self.cpu()
+        seg = reads[max(0, self.win_reads - 1):]
+        gaps = [b - a for a, b in zip(seg, seg[1:])]
+        window = {
+            "t_s": round(now - self.t0, 1), "accepted_fps": round(self.win_accepted / dt, 2),
+            "cpu_pct": round(100 * (cpu - self.win_cpu) / dt, 2), "rss_mb": self.rss(),
+            "acq_reads": len(reads) - self.win_reads,
+            "acq_interval_s": round(sum(gaps) / len(gaps), 2) if gaps else None,
+            "render_ms_p50": _pct(self.win_render, .5), "render_ms_p95": _pct(self.win_render, .95),
+            "send_ms_p50": _pct(self.win_send, .5), "send_ms_p95": _pct(self.win_send, .95),
+            "state_changes": self.win_changes, "dropped_deadlines": self.win_dropped,
+        }
+        self.windows.append(window)
+        self.win_t, self.win_cpu, self.win_accepted, self.win_dropped, self.win_changes = now, cpu, 0, 0, 0
+        self.win_render, self.win_send, self.win_reads = [], [], len(reads)
+        if self.emit:
+            self.emit(json.dumps(window, ensure_ascii=False))
+        return window
+
+    def summary(self, reads: List[float]) -> dict:
+        dur = max(1e-9, self.clock() - self.t0)
+        gaps = [b - a for a, b in zip(reads, reads[1:])]
+        rss = [w["rss_mb"] for w in self.windows if w["rss_mb"] is not None]
+        return {
+            "duration_s": round(dur, 1), "frames_accepted": self.accepted, "accepted_fps_avg": round(self.accepted / dur, 2),
+            "cpu_pct_avg": round(100 * (self.cpu() - self.cpu0) / dur, 2), "rss_mb_max": max(rss) if rss else None,
+            "acq_reads": len(reads), "acq_interval_s_mean": round(sum(gaps) / len(gaps), 2) if gaps else None,
+            "acq_interval_s_max": round(max(gaps), 2) if gaps else None,
+            "render_ms_p50": _pct(self.render_ms, .5), "render_ms_p95": _pct(self.render_ms, .95),
+            "send_ms_p50": _pct(self.send_ms, .5), "send_ms_p95": _pct(self.send_ms, .95),
+            "state_changes": self.changes, "dropped_deadlines": self.dropped,
+            "note": "frames_accepted = aceitos pelo driver (proxy USB), não a taxa visual",
+        }
+
+
+def run(args, err, ombro=None, clock: Callable[[], float] = time.monotonic,
+        pace: Optional[Callable[[float], None]] = None, read: Optional[Callable] = None,
+        stop: Optional[threading.Event] = None) -> int:
+    """Demo animada (--usb --mascots). `clock`, `pace` e `read` são injetáveis para os testes; em produção são os reais."""
+    code, started = ed.start(args, err, ombro)
+    if started is None:
+        return code
+    tela, cid, channel, lead, members, ids, gen0 = started
+    stop = stop or threading.Event()
+    pace = pace or stop.wait
+    period = 1.0 / args.fps
+    slot = Latest()
+    acquirer = Acquirer(cid, ids, gen0, args.interval, slot, stop, read=read, clock=clock)
+    metrics = Metrics(clock, (lambda line: print(line, file=err)) if getattr(args, "metrics", False) else None)
+    mascots, geom = em.build(ids, lead)
+    code, applied, sent = 0, None, None
+    view = None
+    acquirer.start()
+    try:
+        deadline = clock()
+        while not stop.is_set():
+            snap = slot.get()
+            if snap is None:                       # primeira leitura ainda não chegou
+                stop.wait(0.005)
+                continue
+            if snap.fatal:
+                print(snap.message, file=err)
+                code = snap.fatal
+                break
+            now = clock()
+            current = (snap.working, snap.banner)
+            if current != applied:                 # retrato diferente: só aí as transições chegam aos Animadores
+                for aid, mascot in zip(ids, mascots):
+                    mascot.set_working(aid in snap.working and not snap.banner, now)
+                view = ed.build_view(channel, lead, members, {a: "" for a in snap.working} if not snap.banner else None, snap.banner)
+                if applied is not None:
+                    metrics.change()
+                applied = current
+            if any(m.working for m in mascots) or sent != current:       # animado, ou estático ainda não enviado
+                t0 = time.perf_counter()
+                img = ed.to_native(ed.render_mascot_view(view, mascots, geom, now), args.flip)
+                t1 = time.perf_counter()
+                tela.enviar_imagem(img)
+                t2 = time.perf_counter()
+                metrics.frame((t1 - t0) * 1000, (t2 - t1) * 1000)
+                sent = current
+            deadline += period
+            late = clock()
+            if deadline <= late:                   # prazo vencido: descarta (nunca acumula quadros atrasados)
+                missed = int((late - deadline) / period) + 1
+                deadline += missed * period
+                metrics.drop(missed)
+            metrics.sample(late, acquirer.starts)
+            pace(max(0.0, deadline - clock()))
+    except KeyboardInterrupt:
+        code = 0
+    except OSError:
+        print("falha na tela USB: desconectada ou recusou o envio; reconecte e reinicie manualmente.", file=err)
+        code = 7
+    finally:
+        stop.set()
+        acquirer.join(timeout=3)
+        try:   # o último quadro não pode parecer atual depois que o Echo sai
+            if tela.aberta and code != 7:
+                for mascot in mascots:
+                    mascot.set_working(False, clock())
+                banner_view = ed.build_view(channel, lead, members, None, "ECHO ENCERRADO: dados não são atuais")
+                tela.enviar_imagem(ed.to_native(ed.render_mascot_view(banner_view, mascots, geom, clock()), args.flip))
+        except BaseException:  # noqa: BLE001 - arrumação; a liberação abaixo é o que importa
+            pass
+        tela.fechar()
+        print("métricas: " + json.dumps(metrics.summary(acquirer.starts), ensure_ascii=False), file=err)
+    return code

@@ -32,3 +32,10 @@ SOFTWARE.
 indicada pelo usuário os arquivos `tur_usb.py`, `usb_direto.py` e `logging_config.py` (mesma referência
 f48d6a44bbb059930d7a136ab64c4a6363cdff53, mesma licença MIT acima, SHA-256 pinados no código). Se esses arquivos
 forem redistribuídos junto com o Echo, o aviso MIT acima deve acompanhá-los.
+
+`echo_mascots.py` usa, em tempo de execução, o pacote `mascotinhos` 0.2.0 (PyPI, wheel SHA-256
+`d648df6de5bcd72d953afa82a2f9dc1f44124de8b89e2375b66002c7fc759871`), instalado em venv isolada a partir de
+`requirements-demo.txt`; nenhum código, forma ou animação dele é copiado para este repositório. O pacote é
+distribuído sob MIT AND OFL-1.1: MIT para o código e as formas derivadas do projeto upstream open-bot-avatar (com o
+`NOTICE` que o acompanha) e SIL OFL-1.1 para a fonte JetBrains Mono. Quem redistribuir o pacote junto com o Echo
+deve levar os arquivos `LICENSE`, `NOTICE` e a licença OFL-1.1 da fonte, como vêm no wheel.

@@ -125,10 +125,36 @@ Cadência: **proposta inicial de 1 s** (`--interval`, finito e `>= 0,5`; recuo a
 indisponível), a validar e aprovar antes do uso real. A composição não é relida: membro que entra ou sai só
 aparece ao reiniciar. O ID do canal é entrada explícita e nunca é impresso nem desenhado.
 
-Dependências do modo físico (instalar à parte; não há instalação feita por este repositório): Pillow, PyUSB 1.3.1,
-PyCryptodome 3.24.1 e libusb (Homebrew ou `libusb-package` 1.0.30.1, que traz só `importlib_resources`). Pillow,
-PyUSB e PyCryptodome não têm dependências próprias; NÃO são necessários numpy, psutil, pyserial nem Mascotinhos
-(os hashes dos wheels coincidem com `app/backend/requirements.lock` do Ombro). A prévia precisa só do Pillow. Os
-acentos usam Arial/Helvetica do macOS; sem elas, o texto cai para ASCII. Testes: `python3 -B -m unittest discover -s tests`.
+Dependências do modo físico estático (007): Pillow, PyUSB 1.3.1, PyCryptodome 3.24.1 e libusb (Homebrew ou
+`libusb-package` 1.0.30.1, que traz só `importlib_resources`); NÃO são necessários numpy, psutil nem pyserial. A
+prévia estática precisa só do Pillow. Os acentos usam Arial/Helvetica do macOS; sem elas, o texto cai para ASCII.
+
+### Modo Mascotinhos (`--mascots`)
+
+```
+VENV/bin/python echo_demo.py --preview quadro.png --mascots [--at SEGUNDOS] [--unavailable]   # sintético
+VENV/bin/python echo_demo.py --usb --mascots --channel-id ID --ombro-dir PASTA --screen-released [--fps 10] [--metrics]
+```
+
+Cada agente tem um mascote do pacote `mascotinhos` 0.2.0 (pacote `vivo`, 1x), com um `Animador` persistente, cor e
+fase próprias. A forma, a cor e a fase vêm do ID interno por hash (nunca exibido): até 12 agentes, 12 formas
+distintas; acima disso as formas se repetem de modo equilibrado, com outro matiz. O líder fica em destaque.
+`WORKING` usa a camada nativa (olhos, piscadas, deformações, extras e a transição de entrada); `UNKNOWN` é estático
+(pose NEUTRO, sem extras, cor atenuada). Retratos iguais não reiniciam a animação. Fonte indisponível oculta a
+atividade antiga.
+
+Arquitetura: uma thread lê a atividade a cada 1 s (`--interval` não vale neste modo), independente do envio, e
+publica o retrato mais recente num único slot (sem fila). O laço de quadros é o único que fala com a tela:
+15 FPS por padrão (`--fps 10` ou `--fps 15`), prazo vencido é descartado, quadro estático idêntico não é reenviado.
+Ao sair, a thread é encerrada (join), um quadro "ECHO ENCERRADO" é enviado e a interface é liberada.
+
+`--metrics` imprime, a cada 5 s e ao final, um JSON agregado em stderr (sem IDs, nomes ou conteúdo): quadros
+aceitos pelo driver (proxy do USB, **não** é a taxa visual), CPU, RSS, intervalo de aquisição, tempos de desenho e
+envio (p50/p95), mudanças de estado e prazos descartados.
+
+Ambiente: venv isolada, Python >= 3.9, `python3 -m venv VENV && VENV/bin/python -m pip install --require-hashes -r
+requirements-demo.txt` (Mascotinhos 0.2.0 wheel SHA-256 `d648df6d…9871`, Pillow >= 10, mais as dependências do USB).
+O Mascotinhos é instalado, nunca copiado. Sem ele, só o modo estático funciona; os testes dos mascotes são pulados.
+Testes: `VENV/bin/python -B -m unittest discover -s tests`.
 
 Avisos de terceiros em `THIRD_PARTY_NOTICES.md`.

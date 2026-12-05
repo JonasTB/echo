@@ -154,6 +154,7 @@ class Loader(unittest.TestCase):
     @unittest.skipUnless((OMBRO / "tur_usb.py").is_file(), "referência do Ombro ausente")
     def test_real_pinned_ombro_reference_imports_and_exposes_the_four_pieces_without_touching_usb(self):
         self.addCleanup(lambda: [sys.modules.pop(m, None) for m in ("logging_config", "usb_direto", "tur_usb")])
+        before = {m for m in ("numpy", "psutil", "mascotinhos") if m in sys.modules}   # outros testes podem já ter importado
         with mock.patch.dict(os.environ, {"OMBRO_SEM_USB": "1"}):
             try:
                 ns = ed.load_ombro(OMBRO)
@@ -162,7 +163,7 @@ class Loader(unittest.TestCase):
             self.assertEqual(ns.procurar(), [])  # trava do Ombro: nada é enumerado
         for name in ("procurar", "problema_nos_descritores", "TransporteUsb", "TelaTurUsb"):
             self.assertTrue(callable(getattr(ns, name)))
-        self.assertFalse(any(m in sys.modules for m in ("numpy", "psutil", "mascotinhos")))
+        self.assertEqual({m for m in ("numpy", "psutil", "mascotinhos") if m in sys.modules}, before)   # o carregador não importa nada disso
 
 
 class FakeTela:

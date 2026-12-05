@@ -152,19 +152,39 @@ def _label(m: Member, draw=None, font=None, width: int = 0) -> str:
     return _fit(draw, m.name, font, width - int(draw.textlength(tail, font=font))) + tail
 
 
-def render_view(view: View):
-    """Quadro 1280x720 (paisagem, antes da rotação para o painel nativo)."""
+class _Pen:
+    """Caneta que passa todo texto por _txt (acentos só com fonte que os tenha); sem ciclo de referência, para o quadro
+    ser liberado na hora (a 15 FPS um ciclo acumularia centenas de MB até o coletor rodar)."""
+
+    def __init__(self, draw):
+        self._d = draw
+
+    def text(self, xy, s, *a, **k):
+        return self._d.text(xy, _txt(s), *a, **k)
+
+    def textlength(self, s, *a, **k):
+        return self._d.textlength(_txt(s), *a, **k)
+
+    def __getattr__(self, name):
+        return getattr(self._d, name)
+
+
+def _canvas(view: View):
+    """Fundo e cabeçalho comuns ao quadro estático e ao dos Mascotinhos; devolve (imagem, caneta)."""
     img = Image.new("RGB", (W, H), BG)
-    d = ImageDraw.Draw(img)
-    text, length = d.text, d.textlength            # todo texto passa por _txt (acentos só com fonte que os tenha)
-    d.text = lambda xy, s, *a, **k: text(xy, _txt(s), *a, **k)
-    d.textlength = lambda s, *a, **k: length(_txt(s), *a, **k)
+    d = _Pen(ImageDraw.Draw(img))
     working = sum(1 for m in view.members if m.state == eo.WORKING)
     d.text((40, 22), _fit(d, view.channel, _font(52), 760), font=_font(52), fill=WHITE)
     d.text((W - 40 - int(d.textlength("Echo · Mission Control", font=_font(22))), 24), "Echo · Mission Control",
            font=_font(22), fill=GRAY)
     summary = "%d membros" % len(view.members) + ("" if view.banner else " · %d WORKING" % working)
     d.text((W - 40 - int(d.textlength(summary, font=_font(26))), 58), summary, font=_font(26), fill=GRAY)
+    return img, d
+
+
+def render_view(view: View):
+    """Quadro 1280x720 (paisagem, antes da rotação para o painel nativo)."""
+    img, d = _canvas(view)
     top = 112
     if view.banner:
         d.rectangle((0, top, W, top + 52), fill=RED)
@@ -194,6 +214,38 @@ def render_view(view: View):
             d.text((x + 18, y + (row_h - 8 - name_size) // 2),
                    _label(m, d, _font(name_size), col_w - state_width - 18), font=_font(name_size), fill=colour)
             _state(d, x + col_w - 18, y + (row_h - 8 - state_size) // 2, state_size, m.state)
+    return img
+
+
+def _tile(img, d, box, member: Member, mascot, now: float, banner: bool, lead: bool = False) -> None:
+    """Cartão de um membro: o mascote à esquerda (camada nativa em WORKING, estático em UNKNOWN) e nome + estado ao lado."""
+    outline = (GOLD if not banner else DIM) if lead else None
+    d.rounded_rectangle((box.x, box.y, box.x + box.w, box.y + box.h), radius=14, fill=CARD, outline=outline,
+                        width=4 if lead else 0)
+    mw, mh = mascot.size
+    layer = mascot.layer(now)
+    img.paste(layer, (box.x + 12, box.y + (box.h - mh) // 2), layer)
+    tx = box.x + 12 + mw + 16
+    tw = box.x + box.w - 14 - tx
+    name_size = max(12, min(44 if lead else 30, int(box.h * (0.22 if lead else 0.17))))
+    state_size = max(11, int(name_size * (0.9 if lead else 0.8)))
+    y0 = box.y + box.h // 2 - name_size - (6 if lead else 2)
+    if lead:
+        d.text((tx, box.y + 12), "LÍDER", font=_font(20), fill=GOLD if not banner else DIM)
+    d.text((tx, y0), _label(member, d, _font(name_size), tw), font=_font(name_size), fill=WHITE if not banner else GRAY)
+    label_w = int(d.textlength(member.state or "—", font=_font(state_size)))
+    _state(d, tx + label_w + 3 * (state_size // 3), y0 + name_size + 10, state_size, member.state)   # alinhado à esquerda
+
+
+def render_mascot_view(view: View, mascots: List, geom, now: float):
+    """Quadro 1280x720 com um Mascotinho por membro (mesma ordem de `view.members`) em `now` (relógio monotônico)."""
+    img, d = _canvas(view)
+    if view.banner:   # faixa reservada (a geometria já a considera): os mascotes não mudam de lugar
+        d.rectangle((0, 100, W, 142), fill=RED)
+        d.text((40, 106), _fit(d, view.banner, _font(26), W - 80), font=_font(26), fill=WHITE)
+    rest = iter(geom.tiles)
+    for member, mascot in zip(view.members, mascots):
+        _tile(img, d, geom.lead if member.lead else next(rest), member, mascot, now, bool(view.banner), member.lead)
     return img
 
 
@@ -262,8 +314,9 @@ def _send(tela, view: View, flip: bool) -> None:
     tela.enviar_imagem(to_native(render_view(view), flip))
 
 
-def run_usb(args, err, ombro=None, sleep: Callable[[float], None] = time.sleep) -> int:
-    """Uma composição, depois atividade periódica de um canal. Ctrl-C ou falha liberam a tela. Sem reconexão automática."""
+def start(args, err, ombro=None):
+    """Passos iniciais comuns (driver pinado, composição lida UMA vez, tela assumida). Devolve (código, None) se recusou,
+    ou (None, (tela, cid, canal, líder, membros, ids, geração))."""
     cid = args.channel_id
     try:
         ombro = ombro or load_ombro(args.ombro_dir)
@@ -272,16 +325,25 @@ def run_usb(args, err, ombro=None, sleep: Callable[[float], None] = time.sleep) 
         tela = acquire_screen(ombro)
     except Refused as e:
         print("recusado: %s." % e, file=err)
-        return 6
+        return 6, None
     except PermissionError:
         print("recusado: caminho do banco do OpenBot sem os controles exigidos.", file=err)
-        return 3
+        return 3, None
     except eo.SourceUnavailable as e:
         print("INDISPONÍVEL: fonte do OpenBot (%s); nada foi assumido." % e, file=err)
-        return 4
+        return 4, None
     except eo.SourceError as e:
         print("erro: %s." % e, file=err)
-        return 5
+        return 5, None
+    return None, (tela, cid, channel, lead, members, ids, gen0)
+
+
+def run_usb(args, err, ombro=None, sleep: Callable[[float], None] = time.sleep) -> int:
+    """Uma composição, depois atividade periódica de um canal. Ctrl-C ou falha liberam a tela. Sem reconexão automática."""
+    code, started = start(args, err, ombro)
+    if started is None:
+        return code
+    tela, cid, channel, lead, members, ids, gen0 = started
     code, last, fails = 0, None, 0
     try:
         while True:
@@ -339,15 +401,40 @@ def main(argv: Optional[List[str]] = None, out=None, err=None, ombro=None, sleep
     p.add_argument("--interval", type=float, default=DEFAULT_INTERVAL_S,
                    help="segundos entre leituras de atividade; finito e >= %s (padrão %s, proposto)" % (MIN_INTERVAL_S, DEFAULT_INTERVAL_S))
     p.add_argument("--flip", action="store_true", help="paisagem invertida (ROTATE_90 no lugar de ROTATE_270)")
+    p.add_argument("--mascots", action="store_true",
+                   help="Mascotinhos animados (precisa do pacote mascotinhos em venv isolada; ver requirements-demo.txt)")
+    p.add_argument("--fps", type=int, choices=(10, 15), default=15, help="(com --mascots) quadros por segundo; padrão 15")
+    p.add_argument("--at", type=float, default=0.0, help="(prévia com --mascots) instante da animação em segundos")
+    p.add_argument("--metrics", action="store_true", help="(com --usb --mascots) imprime métricas agregadas a cada 5 s")
     args = p.parse_args(argv)
     if Image is None:
         p.error("falta o Pillow (pip install pillow)")
+    if not args.mascots and (args.fps != 15 or args.at or args.metrics):
+        p.error("--fps, --at e --metrics só valem com --mascots")
+    if args.mascots:
+        import echo_mascots
+        if not echo_mascots.available():
+            p.error("falta o pacote mascotinhos==0.2.0 (venv isolada: pip install --require-hashes -r requirements-demo.txt)")
+        if args.at and (not args.preview or not math.isfinite(args.at) or args.at < 0):
+            p.error("--at só vale com --preview e deve ser finito e >= 0")
+        if args.metrics and not args.usb:
+            p.error("--metrics só vale com --usb")
     if args.preview:
         if args.channel_id or args.ombro_dir or args.screen_released:
             p.error("--preview não aceita --channel-id, --ombro-dir nem --screen-released")
         if args.preview.suffix.lower() != ".png" or args.preview.exists():
             p.error("--preview exige um caminho .png que ainda não exista")
-        render_view(fixture_view("unavailable" if args.unavailable else "normal")).save(args.preview, "PNG")
+        view = fixture_view("unavailable" if args.unavailable else "normal")
+        if args.mascots:
+            import echo_mascots
+            ids = ["m1", "m2", "m3", "m4", "m5", "m6"]       # os IDs sintéticos da fixture
+            mascots, geom = echo_mascots.build(ids, "m1")
+            for m, member in zip(mascots, view.members):
+                m.set_working(member.state == eo.WORKING, args.at)
+            img = render_mascot_view(view, mascots, geom, args.at)
+        else:
+            img = render_view(view)
+        img.save(args.preview, "PNG")
         print("prévia sintética gravada (%dx%d, paisagem)" % (W, H), file=out)
         return 0
     if args.unavailable:
@@ -358,6 +445,9 @@ def main(argv: Optional[List[str]] = None, out=None, err=None, ombro=None, sleep
         p.error("--usb exige --screen-released: um humano precisa liberar a tela no Ombro antes")
     if not math.isfinite(args.interval) or args.interval < MIN_INTERVAL_S:
         p.error("--interval deve ser finito e >= %s s" % MIN_INTERVAL_S)
+    if args.mascots:
+        import echo_stream
+        return echo_stream.run(args, err, ombro=ombro)
     return run_usb(args, err, ombro=ombro, sleep=sleep)
 
 
