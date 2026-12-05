@@ -143,6 +143,19 @@ distintas; acima disso as formas se repetem de modo equilibrado, com outro matiz
 (pose NEUTRO, sem extras, cor atenuada). Retratos iguais não reiniciam a animação. Fonte indisponível oculta a
 atividade antiga.
 
+Composição (Mission Control Orbital): sem cartões individuais. O líder comprovado fica no eixo central, com anel
+dourado e selo "LÍDER"; os demais (até 7) ficam em órbitas elípticas discretas, cada um com anel próprio e nome e
+estado abaixo. As elipses são só estrutura fixa, nunca conexões. Uma faixa de comunicação/delegação mostra
+"sem evidência nesta fonte" enquanto não houver prova. Camada dinâmica de ligações: linhas finas com brilho suave e
+pulso; seta só com direção comprovada, senão neutra/bidirecional; no máximo 4 simultâneas. Cada ligação segue uma
+curva que desvia de anéis, nomes e estados de terceiros; sem rota segura, a ligação não é desenhada nem listada na faixa. A fonte atual (leitura
+de atividade do canal) NÃO traz evidência de comunicação, então nenhuma linha é desenhada em uso real; a estrutura
+está pronta e só é ativada por dados comprovados. `--links` gera ligações ilustrativas, apenas em prévia/fixture,
+rotuladas como "não são dados". Rodapé "Provider Usage" de altura fixa: um cartão por provedor distinto dos agentes
+em WORKING (sem duplicar), uma linha enquanto couber, depois modo compacto em duas linhas; sem valores, sem
+janelas 5h/7d presumidas, e "consumo indisponível" quando não há dado. Acima de 7 satélites, ou se a órbita não
+couber, entra a grade de cartões, sem omitir ninguém. A faixa de aviso fica reservada.
+
 Arquitetura: uma thread lê a atividade a cada 1 s (`--interval` não vale neste modo), independente do envio, e
 publica o retrato mais recente num único slot (sem fila). O laço de quadros é o único que fala com a tela:
 15 FPS por padrão (`--fps 10` ou `--fps 15`), prazo vencido é descartado, quadro estático idêntico não é reenviado.

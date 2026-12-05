@@ -20,9 +20,11 @@ import time
 import types
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+import echo_mascots as em
 import echo_observer as eo
 
 try:
@@ -59,11 +61,25 @@ class View:
     channel: str
     members: Tuple[Member, ...]
     banner: Optional[str] = None  # texto de alerta (fonte indisponível, encerrado...)
+    providers: Tuple[str, ...] = ()                    # provedores em uso (sem repetição), para o rodapé; só nomes
+    links: Tuple[Tuple[int, int, bool], ...] = ()      # (membro origem, membro destino, direção comprovada) com evidência
+    tag: Optional[str] = None                          # rótulo de fixture na prévia (nunca em execução operacional)
+
+
+PROVIDER_NAMES = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "grok": "Grok",
+                  "gemini/antigravity": "Gemini/Antigravity"}
+
+
+def provider_labels(values) -> Tuple[str, ...]:
+    """Nomes de exibição dos provedores conhecidos, sem repetição e em ordem estável; desconhecidos não geram rótulo."""
+    return tuple(sorted({PROVIDER_NAMES[v] for v in values if v in PROVIDER_NAMES}))
 
 
 def build_view(channel: str, lead_id: Optional[str], members: List[tuple], working: Optional[Dict[str, str]],
-               banner: Optional[str] = None) -> View:
-    """members: (agent_id, nome, ...) da composição; working: agent_id -> provedor efetivo (None = sem atividade válida)."""
+               banner: Optional[str] = None, links: tuple = (), providers: Optional[Tuple[str, ...]] = None,
+               tag: Optional[str] = None) -> View:
+    """members: (agent_id, nome, ...) da composição; working: agent_id -> provedor efetivo (None = sem atividade válida).
+    links: (id origem, id destino, direcional) com evidência real; providers: já normalizados (senão vêm de `working`)."""
     names = [m[1] for m in members]
     seen: Dict[str, int] = {}
     out = []
@@ -72,20 +88,36 @@ def build_view(channel: str, lead_id: Optional[str], members: List[tuple], worki
         dup = (seen[m[1]], names.count(m[1])) if names.count(m[1]) > 1 else None
         state = None if working is None or banner else (eo.WORKING if m[0] in working else eo.UNKNOWN)
         out.append(Member(m[1], m[0] == lead_id, state, dup))
-    return View(channel, tuple(out), banner)
+    if banner or working is None:
+        providers = ()
+    elif providers is None:
+        providers = provider_labels(working.values())
+    index = {m[0]: i for i, m in enumerate(members)}
+    seen_links = []
+    for src, dst, directed in links:                  # só vínculos entre membros distintos e conhecidos, sem repetição
+        if banner or src == dst or src not in index or dst not in index:
+            continue
+        a, b = (index[src], index[dst]) if directed else sorted((index[src], index[dst]))
+        if (a, b, bool(directed)) not in seen_links:
+            seen_links.append((a, b, bool(directed)))
+    return View(channel, tuple(out), banner, tuple(providers or ()), tuple(seen_links), tag)
 
 
 def fixture_view(kind: str = "normal") -> View:
-    """Quadro SINTÉTICO: homônimos, líder, WORKING e UNKNOWN."""
+    """Quadro SINTÉTICO: homônimos, líder, WORKING e UNKNOWN. `links` mostra ligações ILUSTRATIVAS (não são dados)."""
     members = [("m1", "Maestro"), ("m2", "Builder"), ("m3", "Reviewer"), ("m4", "Research"), ("m5", "Maestro"), ("m6", "Knowledge")]
     working = {"m1": "codex", "m3": "claude"}
     if kind == "unavailable":
-        return build_view("Echo", "m1", members, None, "FONTE INDISPONÍVEL: dados anteriores ocultados")
-    return build_view("Echo", "m1", members, working)
+        return build_view("Echo", "m1", members, None, "FONTE INDISPONÍVEL: dados anteriores ocultados", tag="FIXTURE")
+    if kind == "links":
+        return build_view("Echo", "m1", members, working, links=(("m1", "m3", True), ("m1", "m2", False)),
+                          tag="FIXTURE · LIGAÇÕES ILUSTRATIVAS")
+    return build_view("Echo", "m1", members, working, tag="FIXTURE")
 
 
 def view_key(view: View):
-    return (view.channel, view.banner, tuple((m.name, m.lead, m.state, m.homonym) for m in view.members))
+    return (view.channel, view.banner, view.providers, view.links,
+            tuple((m.name, m.lead, m.state, m.homonym) for m in view.members))
 
 
 # ---------------------------------------------------------------- desenho
@@ -102,7 +134,8 @@ for _candidate in _SYSTEM_FONTS:
             pass
 
 
-def _font(size: int):
+@lru_cache(maxsize=64)
+def _font(size: int):          # em cache: a 15 FPS, recarregar o arquivo da fonte a cada texto custaria ~2 ms por quadro
     if _font_path:
         return ImageFont.truetype(_font_path, size)
     try:
@@ -111,11 +144,26 @@ def _font(size: int):
         return ImageFont.load_default()
 
 
+_BOLD_FONTS = ("/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/Library/Fonts/Arial Bold.ttf")
+
+
+@lru_cache(maxsize=64)
+def _font_bold(size: int):
+    """Negrito do sistema quando existe; senão a fonte comum (nada de caixas de glifo ausente)."""
+    for candidate in _BOLD_FONTS:
+        if Image is not None and Path(candidate).is_file():
+            try:
+                return ImageFont.truetype(candidate, size)
+            except OSError:
+                pass
+    return _font(size)
+
+
 def _txt(text: str) -> str:
     """Sem fonte do sistema, a embutida não desenha acentos: cai para ASCII (nunca caixas de glifo ausente)."""
     if _font_path:
         return text
-    plain = unicodedata.normalize("NFKD", text.replace("—", "-").replace("·", "-"))
+    plain = unicodedata.normalize("NFKD", text.replace("—", "-").replace("·", "-").replace("↔", "<->").replace("→", "->"))
     return "".join(c for c in plain if not unicodedata.combining(c)).encode("ascii", "replace").decode()
 
 
@@ -238,7 +286,11 @@ def _tile(img, d, box, member: Member, mascot, now: float, banner: bool, lead: b
 
 
 def render_mascot_view(view: View, mascots: List, geom, now: float):
-    """Quadro 1280x720 com um Mascotinho por membro (mesma ordem de `view.members`) em `now` (relógio monotônico)."""
+    """Quadro 1280x720 com um Mascotinho por membro (mesma ordem de `view.members`) em `now` (relógio monotônico).
+    Composição orbital (echo_orbit) quando couber; senão a grade legível, sem omitir ninguém."""
+    if geom.layout == "orbit":
+        import echo_orbit
+        return echo_orbit.render(view, mascots, geom, now)
     img, d = _canvas(view)
     if view.banner:   # faixa reservada (a geometria já a considera): os mascotes não mudam de lugar
         d.rectangle((0, 100, W, 142), fill=RED)
@@ -394,6 +446,8 @@ def main(argv: Optional[List[str]] = None, out=None, err=None, ombro=None, sleep
     mode.add_argument("--preview", type=Path, metavar="ARQ.png", help="grava um quadro de fixture sintética (sem USB nem SQLite)")
     mode.add_argument("--usb", action="store_true", help="envia o Mission Control de um canal à TURZX 5,2\" (posse explícita)")
     p.add_argument("--unavailable", action="store_true", help="(prévia) desenha o quadro de fonte indisponível")
+    p.add_argument("--links", action="store_true",
+                   help="(prévia com --mascots) mostra ligações ILUSTRATIVAS entre agentes; não são dados reais")
     p.add_argument("--channel-id", help="ID estável do canal (com --usb)")
     p.add_argument("--ombro-dir", type=Path, help="pasta do Ombro na referência pinada (com --usb)")
     p.add_argument("--screen-released", action="store_true",
@@ -424,7 +478,9 @@ def main(argv: Optional[List[str]] = None, out=None, err=None, ombro=None, sleep
             p.error("--preview não aceita --channel-id, --ombro-dir nem --screen-released")
         if args.preview.suffix.lower() != ".png" or args.preview.exists():
             p.error("--preview exige um caminho .png que ainda não exista")
-        view = fixture_view("unavailable" if args.unavailable else "normal")
+        if args.links and (not args.mascots or args.unavailable):
+            p.error("--links só vale com --preview --mascots (sem --unavailable)")
+        view = fixture_view("unavailable" if args.unavailable else "links" if args.links else "normal")
         if args.mascots:
             import echo_mascots
             ids = ["m1", "m2", "m3", "m4", "m5", "m6"]       # os IDs sintéticos da fixture
@@ -437,8 +493,8 @@ def main(argv: Optional[List[str]] = None, out=None, err=None, ombro=None, sleep
         img.save(args.preview, "PNG")
         print("prévia sintética gravada (%dx%d, paisagem)" % (W, H), file=out)
         return 0
-    if args.unavailable:
-        p.error("--unavailable só vale com --preview")
+    if args.unavailable or args.links:
+        p.error("--unavailable e --links só valem com --preview")
     if not args.channel_id or not args.ombro_dir:
         p.error("--usb exige --channel-id e --ombro-dir")
     if not args.screen_released:

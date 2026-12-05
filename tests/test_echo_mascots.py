@@ -19,11 +19,12 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import echo_demo as ed  # noqa: E402
 import echo_mascots as em  # noqa: E402
+import echo_orbit  # noqa: E402
 import echo_observer as eo  # noqa: E402
 import echo_stream as es  # noqa: E402
 import test_echo_observer as t  # noqa: E402
 from test_echo_demo import FakeTela, Texts, fake_ombro  # noqa: E402
-from PIL import Image, ImageChops  # noqa: E402
+from PIL import Image, ImageChops, ImageDraw  # noqa: E402
 
 needs_oa = unittest.skipUnless(em.available(), "pacote mascotinhos ausente (venv isolada do Echo)")
 FPS = 15
@@ -68,13 +69,14 @@ class Assignment(unittest.TestCase):
                 g = em.geometry(n, lead)
                 self.assertEqual(len(g.tiles), n)
                 boxes = list(g.tiles) + ([g.lead] if g.lead else [])
+                top, bottom = (em.AREA_TOP, em.AREA_BOTTOM) if g.layout == "orbit" else (em.TOP, em.BOTTOM)
                 for b in boxes:
-                    self.assertTrue(40 <= b.x and b.x + b.w <= 1280 - 40 and em.TOP <= b.y and b.y + b.h <= em.BOTTOM, (n, lead))
+                    self.assertTrue(40 <= b.x and b.x + b.w <= 1280 - 40 and top <= b.y and b.y + b.h <= bottom, (n, lead))
                 for i, a in enumerate(boxes):
                     for b in boxes[i + 1:]:
                         self.assertTrue(a.x + a.w <= b.x or b.x + b.w <= a.x or a.y + a.h <= b.y or b.y + b.h <= a.y)
                 if n:
-                    self.assertLess(g.tile_mascot[0] + 12, g.tiles[0].w)
+                    self.assertLessEqual(g.tile_mascot[0], g.tiles[0].w)
                     self.assertLessEqual(g.tile_mascot[1], g.tiles[0].h)
 
 
@@ -158,14 +160,15 @@ class MissionView(unittest.TestCase):
             img = ed.render_mascot_view(self.view, self.mascots, self.geom, 101.0)
         self.assertEqual(img.size, (1280, 720))
         self.assertIn("LÍDER", seen.seen)
-        self.assertTrue(any("homônimo 1/2" in x for x in seen.seen))
-        self.assertTrue(any(x.startswith("Maestro (2/2)") or "homônimo 2/2" in x for x in seen.seen))
+        self.assertTrue(any("1/2" in x for x in seen.seen))                        # homônimos marcados (i/n)
+        self.assertTrue(any("2/2" in x for x in seen.seen))
         self.assertEqual(seen.seen.count("WORKING"), 2)
         self.assertIn("UNKNOWN", seen.seen)
         self.assertNotIn("IDLE", seen.seen)
         self.assertFalse(any(i in x for x in seen.seen for i in ("m1", "m2", "m3")))
-        colours = {c for _, c in img.getcolors(1 << 22)}
-        self.assertIn(ed.GOLD, colours)
+        cx, cy, r = self.geom.lead_ring
+        gold = ring_px(img, (cx, cy, r), 5)
+        self.assertTrue(all(abs(a - b) < 70 for a, b in zip(gold, (245, 183, 49))), gold)   # aro dourado do líder
 
     def test_only_working_tiles_animate_unknown_tiles_stay_identical(self):
         a = ed.render_mascot_view(self.view, self.mascots, self.geom, 101.0)
@@ -197,6 +200,526 @@ class MissionView(unittest.TestCase):
             img = ed.render_mascot_view(view, mascots, geom, 5.0 + k / FPS)
         self.assertEqual(img.size, (1280, 720))
         self.assertLess((time.perf_counter() - start) / 10, 1 / FPS)               # desenhar cabe no período de 15 FPS
+
+
+def overlap(a, b):
+    return not (a.x + a.w <= b.x or b.x + b.w <= a.x or a.y + a.h <= b.y or b.y + b.h <= a.y)
+
+
+def boxes_of(g):
+    return list(g.tiles) + ([g.lead] if g.lead else [])
+
+
+def ring_px(img, ring, delta):
+    """Pixel a 45° (acima e à direita), `delta` px para fora do raio do anel (negativo = para dentro)."""
+    cx, cy, r = ring
+    k = (r + delta) * 0.70711
+    return img.getpixel((round(cx + k), round(cy - k)))
+
+
+class OrbitGeometry(unittest.TestCase):
+    """CP009 r2: geometria pura da composição orbital (sem Pillow nem pacote)."""
+
+    def test_orbit_for_zero_to_seven_satellites_with_a_lead_and_one_to_seven_without(self):
+        for lead in (True, False):
+            for n in range(0 if lead else 1, em.ORBIT_MAX + 1):
+                g = em.geometry(n, lead)
+                self.assertEqual((g.layout, len(g.tiles), len(g.rings), g.lead is not None), ("orbit", n, n, lead), (n, lead))
+                self.assertTrue(em.orbit_fits(g), (n, lead))
+                boxes = boxes_of(g)
+                for b in boxes:
+                    self.assertTrue(40 <= b.x and b.x + b.w <= 1240 and em.AREA_TOP <= b.y and b.y + b.h <= em.AREA_BOTTOM, (n, lead, b))
+                    self.assertFalse(overlap(b, g.strip) or overlap(b, g.footer))
+                for i, a in enumerate(boxes):
+                    self.assertFalse(any(overlap(a, b) for b in boxes[i + 1:]), (n, lead))
+                for (cx, cy, r), box in zip(g.rings, g.tiles):                          # o anel está dentro da própria área
+                    self.assertTrue(box.x <= cx - r and cx + r <= box.x + box.w and box.y <= cy - r)
+                    self.assertEqual(r, em.SAT_R)
+                self.assertLessEqual(g.tile_mascot[1], 2 * em.SAT_R)                    # camada e extras cabem no anel
+                self.assertLessEqual(g.lead_mascot[1], 2 * em.LEAD_R)
+                self.assertEqual((g.footer, g.strip), (em.FOOTER, em.STRIP))
+                self.assertEqual(em.FOOTER.h, 112)                                      # rodapé de altura fixa
+                self.assertFalse(overlap(g.strip, g.footer))
+
+    def test_rings_are_about_15_percent_larger_than_the_approved_preview_and_text_still_fits(self):
+        self.assertGreaterEqual(em.SAT_R, 50 * 1.15 - 0.5)                              # prévia r2: anel de 50 px de raio
+        self.assertGreater(em.LEAD_R, em.SAT_R)
+        g = em.geometry(5, True)
+        self.assertGreaterEqual(em.AREA_BOTTOM - max(b.y + b.h for b in g.tiles), 0)      # nome e estado cabem sob o anel
+        self.assertEqual(em.LABEL_GAP + em.NAME_H + em.STATE_H, g.tiles[0].h - 2 * em.SAT_R)
+
+    def test_six_members_put_the_lead_in_the_central_axis_and_five_around_it(self):
+        g = em.geometry(5, True)
+        cx, cy, r = g.lead_ring
+        self.assertEqual((cx, r), (640, em.LEAD_R))
+        centres = [c[0] for c in g.rings]
+        self.assertEqual((sum(x < 640 for x in centres), sum(x > 640 for x in centres), sum(x == 640 for x in centres)), (2, 2, 1))
+        bottom = next(c for c in g.rings if c[0] == 640)
+        self.assertGreater(bottom[1] - bottom[2], g.lead.y + g.lead.h)                  # o de baixo fica abaixo do rótulo do líder
+        self.assertEqual(sorted(centres), centres)                                      # ordem da esquerda para a direita
+
+    def test_without_a_lead_the_central_axis_stays_empty_and_a_lone_lead_has_only_the_centre(self):
+        g = em.geometry(6, False)
+        self.assertIsNone(g.lead)
+        self.assertIsNone(g.lead_ring)
+        axis = em.Box(640 - em.LABEL_W // 2, em.AREA_TOP, em.LABEL_W, 190)
+        self.assertFalse(any(overlap(axis, t) for t in g.tiles))                         # ninguém ocupa o eixo do líder
+        lone = em.geometry(0, True)
+        self.assertEqual((lone.layout, lone.tiles, lone.rings, lone.lead_ring[0]), ("orbit", (), (), 640))
+        self.assertEqual(em.geometry(0, False).tiles, ())
+
+    def test_more_than_seven_satellites_fall_back_to_the_existing_grid_without_omitting_anyone(self):
+        for n in (8, 11, 12, 30, 63, 64):
+            g = em.geometry(n, True)
+            self.assertEqual((g.layout, len(g.tiles), g.footer, g.rings), ("grid", n, None, ()), n)
+            boxes = boxes_of(g)
+            self.assertTrue(all(40 <= b.x and b.x + b.w <= 1240 and em.TOP <= b.y and b.y + b.h <= em.BOTTOM for b in boxes))
+            for i, a in enumerate(boxes):
+                self.assertFalse(any(overlap(a, b) for b in boxes[i + 1:]))
+        self.assertEqual(em.geometry(8, False).layout, "grid")
+
+    def test_orbit_that_collides_or_leaves_the_area_falls_back_to_the_grid(self):
+        for name, value in (("SAT_R", 110), ("LABEL_W", 400), ("AREA_BOTTOM", 400), ("AREA_TOP", 300)):
+            with mock.patch.object(em, name, value):
+                g = em.geometry(5, True)
+            self.assertEqual((g.layout, len(g.tiles)), ("grid", 5), name)
+
+    def test_provider_slots_adapt_to_the_count_in_a_fixed_footer_without_omitting_any(self):
+        f = em.FOOTER
+        for n in (0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 20):
+            slots = em.provider_slots(n)
+            self.assertEqual(len(slots), n)
+            boxes = [b for b, _ in slots]
+            for b in boxes:
+                self.assertTrue(f.x <= b.x and b.x + b.w <= f.x + f.w and f.y <= b.y and b.y + b.h <= f.y + f.h, (n, b))
+                self.assertGreaterEqual(b.h, 20)
+            for i, a in enumerate(boxes):
+                self.assertFalse(any(overlap(a, c) for c in boxes[i + 1:]), n)
+            if n:
+                rows = len({b.y for b in boxes})
+                self.assertEqual(rows, max(1, math.ceil(n / 6)), n)                         # uma linha enquanto couber
+                self.assertTrue(all(m == ("wide" if n <= 3 else "compact") for _, m in slots))
+                if n <= 3:
+                    self.assertTrue(all(b.w <= 392 for b in boxes))
+                else:
+                    self.assertTrue(all(b.w >= em.MIN_PROVIDER_W for b in boxes), n)
+
+    def test_provider_labels_are_deduplicated_known_only_and_stable(self):
+        self.assertEqual(ed.provider_labels(["codex", "codex", "claude", "UNKNOWN", "x", "gemini/antigravity"]),
+                         ("Claude", "Codex", "Gemini/Antigravity"))
+        self.assertEqual(ed.provider_labels([]), ())
+        members = [("a", "A"), ("b", "B"), ("c", "C")]
+        view = ed.build_view("Canal", "a", members, {"a": "codex", "b": "codex", "c": "claude"})
+        self.assertEqual(view.providers, ("Claude", "Codex"))                              # compartilhado não duplica
+        self.assertEqual(ed.build_view("Canal", "a", members, {"a": "UNKNOWN"}).providers, ())
+        self.assertEqual(ed.build_view("Canal", "a", members, None, "FONTE INDISPONÍVEL", providers=("Codex",)).providers, ())
+
+    def test_links_keep_only_known_distinct_members_without_repeats_and_never_with_a_banner(self):
+        members = [("a", "A"), ("b", "B"), ("c", "C")]
+        working = {"a": "codex"}
+        view = ed.build_view("Canal", "a", members, working,
+                             links=(("a", "b", True), ("a", "a", True), ("a", "zzz", False), ("c", "b", False), ("b", "c", False),
+                                    ("a", "b", True)))
+        self.assertEqual(view.links, ((0, 1, True), (1, 2, False)))
+        self.assertEqual(ed.build_view("Canal", "a", members, None, "FONTE INDISPONÍVEL", links=(("a", "b", True),)).links, ())
+        self.assertEqual(ed.build_view("Canal", "a", members, working).links, ())            # sem evidência: nenhuma ligação
+
+
+def members_of(n, prefix="Agente"):
+    return [("id%02d" % i, "%s %d" % (prefix, i)) for i in range(n)]
+
+
+def scene(members, lead, working=(), banner=None, channel="Echo", links=(), providers=None):
+    """`working`: ids (provedor desconhecido) ou {id: provedor}."""
+    wmap = dict(working) if isinstance(working, dict) else {a: "x" for a in working}
+    view = ed.build_view(channel, lead, members, None if banner else wmap, banner, links=links, providers=providers)
+    mascots, geom = em.build([m[0] for m in members], lead)
+    for m, member in zip(mascots, view.members):
+        m.set_working(member.state == eo.WORKING, 0.0)
+    return view, mascots, geom
+
+
+class Spy:
+    """Caixas (Pillow) de todos os textos desenhados, para provar posição, corte e sobreposição sem OCR."""
+
+    def __enter__(self):
+        self.items = []
+        real = ImageDraw.ImageDraw.text
+
+        def spy(draw, xy, text, *a, **kw):
+            font = kw.get("font")
+            self.items.append((text, draw.textbbox(xy, text, font=font)))
+            return real(draw, xy, text, *a, **kw)
+        self._patch = mock.patch.object(ImageDraw.ImageDraw, "text", spy)
+        self._patch.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._patch.stop()
+
+    def inside(self, box, area=(0, 0, 1280, 720)):
+        return [(t, b) for t, b in self.items if b[1] >= box.y - 1 and b[3] <= box.y + box.h + 1 and b[0] >= box.x - 1
+                and b[2] <= box.x + box.w + 1]
+
+
+@needs_oa
+class ConstellationRender(unittest.TestCase):
+    def render(self, members, lead, working=(), banner=None, channel="Echo", t=1.7, links=()):
+        view, mascots, geom = scene(members, lead, working, banner, channel, links)
+        with Spy() as spy:
+            img = ed.render_mascot_view(view, mascots, geom, t)
+        return view, mascots, geom, img, spy
+
+    def test_every_cardinality_shows_every_member_with_name_and_labelled_state(self):
+        for n in (1, 2, 3, 4, 5, 6, 7, 8, 12, 40, 64):
+            members = members_of(n)
+            view, mascots, geom, img, spy = self.render(members, "id00", ["id00", "id01"][:n])
+            self.assertEqual(img.size, (1280, 720), n)
+            self.assertEqual(geom.layout, "orbit" if n <= 8 else "grid", n)
+            texts = [t for t, _ in spy.items]
+            for _, name in members:
+                self.assertIn(name, texts, (n, name))                                  # ninguém omitido nem cortado
+            states = [t for t in texts if t in ("WORKING", "UNKNOWN", "—")]
+            self.assertEqual(len(states), n, n)
+            self.assertEqual(texts.count("WORKING"), min(n, 2))
+            self.assertNotIn("IDLE", texts)
+
+    def test_orbit_labels_stay_inside_their_footprint_and_no_text_overlaps_another(self):
+        long_names = [("id00", "Coordenador Geral do Canal de Operações Internas"), ("id01", "Revisor Independente de Código Sênior"),
+                      ("id02", "Maestro"), ("id03", "Maestro"), ("id04", "Pesquisa e Conhecimento Estratégico"), ("id05", "Ana"),
+                      ("id06", "Pesquisadora"), ("id07", "Knowledge")]
+        for n in (1, 3, 4, 5, 6, 7, 8):
+            members = long_names[:n]
+            view, mascots, geom, img, spy = self.render(members, "id00", ["id00", "id02"] if n > 2 else ["id00"], channel="Canal")
+            for text, b in spy.items:
+                mid = (b[1] + b[3]) // 2
+                if em.AREA_TOP + 14 <= mid < em.AREA_BOTTOM:                              # corpo da órbita: só nome e estado
+                    self.assertTrue(any(c.x <= b[0] and b[2] <= c.x + c.w and c.y <= b[1] and b[3] <= c.y + c.h
+                                        for c in boxes_of(geom)), (n, text, b))
+            for i, (ta, a) in enumerate(spy.items):
+                for tc, c in spy.items[i + 1:]:
+                    self.assertTrue(a[2] <= c[0] or c[2] <= a[0] or a[3] <= c[1] or c[3] <= a[1], (n, ta, tc))
+            for member in view.members:
+                self.assertTrue(any(t.startswith(member.name[:8]) for t, _ in spy.items), (n, member.name))
+
+    def test_no_card_rectangles_around_agents_only_free_mascots_with_rings(self):
+        view, mascots, geom, img, _ = self.render(members_of(6), "id00", ["id00", "id02"])
+        for box in boxes_of(geom):
+            colours = {c for _, c in img.crop((box.x, box.y, box.x + box.w, box.y + box.h)).getcolors(1 << 20)}
+            self.assertNotIn(ed.CARD, colours)
+            self.assertNotIn((23, 26, 37), colours)                                       # nem o cinza dos painéis das faixas
+
+    def test_homonyms_are_marked_and_long_names_shrink_then_get_an_ellipsis_inside_the_label_width(self):
+        members = [("id00", "Maestro"), ("id01", "Maestro"), ("id02", "Builder"),
+                   ("id03", "Coordenador Geral do Canal de Operações Internas")]
+        _, _, _, _, spy = self.render(members, "id00", ["id02"])
+        texts = [t for t, _ in spy.items]
+        self.assertTrue(any("(1/2)" in t or "1/2" in t for t in texts) and any("2/2" in t for t in texts))
+        self.assertEqual(sum(t.startswith("Maestro") for t in texts), 2 + 0)               # só os dois homônimos, sem confundir
+        long_text = next(t for t in texts if t.startswith("Coordenador"))
+        self.assertTrue(long_text.endswith("..."))
+        box = next(b for t, b in spy.items if t == long_text)
+        self.assertLessEqual(box[2] - box[0], em.LABEL_W)
+
+    def test_channel_name_is_in_the_channel_strip_and_cut_before_the_summary(self):
+        _, _, _, _, spy = self.render(members_of(6), "id00", [], channel="Canal com um nome extremamente longo " * 4)
+        title = next((t, b) for t, b in spy.items if 66 <= b[1] < 110 and b[0] < 100)
+        self.assertTrue(title[0].endswith("..."))
+        self.assertLess(title[1][2], 66 + 760 + 4)
+
+    def test_lead_has_a_gold_ring_and_the_other_agents_do_not(self):
+        view, mascots, geom, img, _ = self.render(members_of(6), "id00", ["id00"])
+        near = lambda px, ref, tol=60: all(abs(a - b) < tol for a, b in zip(px, ref))
+        cx, cy, r = geom.lead_ring
+        self.assertTrue(near(ring_px(img, geom.lead_ring, 5), echo_orbit.GOLD_RING))
+        for ring in geom.rings:
+            self.assertFalse(near(ring_px(img, ring, 5), echo_orbit.GOLD_RING))
+            self.assertFalse(near(ring_px(img, ring, -1), echo_orbit.GOLD_RING))
+        self.assertTrue(near(ring_px(img, geom.lead_ring, -1), echo_orbit.GREEN, 90))    # anel interno do líder WORKING: verde
+
+    def test_no_leader_leaves_the_central_axis_empty_and_a_lone_leader_has_only_the_centre(self):
+        view, mascots, geom, img, spy = self.render(members_of(5), None, ["id01"])
+        self.assertNotIn("LÍDER", [t for t, _ in spy.items])
+        zone = img.crop((640 - em.LABEL_W // 2, em.AREA_TOP, 640 + em.LABEL_W // 2, em.AREA_TOP + 190))
+        self.assertLessEqual(max(max(px) for px in zone.getdata()), 90)                 # só fundo e órbitas tênues, sem avatar
+        view, mascots, geom, img, spy = self.render(members_of(1), "id00", ["id00"])
+        self.assertEqual((geom.layout, len(geom.tiles)), ("orbit", 0))
+        self.assertIn("LÍDER", [t for t, _ in spy.items])
+
+    @staticmethod
+    def violet(img, box):
+        return sum(1 for px in img.crop(box).getdata() if all(abs(a - b) < 45 for a, b in zip(px, echo_orbit.VIOLET)))
+
+    def test_no_connection_lines_without_evidence_even_with_everyone_working(self):
+        members = members_of(6)
+        view, mascots, geom, img, spy = self.render(members, "id00", [m[0] for m in members])
+        self.assertEqual(view.links, ())
+        self.assertEqual(self.violet(img, (0, 118, 1280, 490)), 0)
+        self.assertTrue(any("sem evidência" in t for t, _ in spy.items))              # a faixa diz que não há evidência nesta fonte
+
+    def test_evidence_links_draw_thin_pulsing_lines_with_direction_only_when_proven(self):
+        members = members_of(6)
+        wk = [members[0][0], members[1][0]]
+        directed = scene(members, "id00", wk, links=(("id00", "id02", True),))
+        neutral = scene(members, "id00", wk, links=(("id00", "id02", False),))
+        base = scene(members, "id00", wk)
+        frame = lambda s, t: ed.render_mascot_view(s[0], s[1], s[2], t)
+        a0, n0, b0 = frame(directed, 3.0), frame(neutral, 3.0), frame(base, 3.0)
+        self.assertGreater(self.violet(a0, (0, 118, 1280, 490)), 30)                    # há linha onde há evidência
+        self.assertEqual(self.violet(b0, (0, 118, 1280, 490)), 0)
+        self.assertNotEqual(a0.tobytes(), n0.tobytes())                                 # com e sem direção comprovada diferem
+        self.assertNotEqual(frame(directed, 3.0).tobytes(), frame(directed, 3.5).tobytes())     # pulso/fluxo animado
+        rev = scene(members, "id00", wk, links=(("id02", "id00", True),))
+        self.assertNotEqual(frame(rev, 3.0).tobytes(), a0.tobytes())                    # A->B difere de B->A
+        swap = scene(members, "id00", wk, links=(("id02", "id00", False),))
+        self.assertEqual(frame(swap, 3.0).tobytes(), n0.tobytes())                      # neutra: A-B é igual a B-A
+        # o traço ligando agentes não encosta nos rótulos de texto nem substitui os mascotes
+        for member, mascot in zip(directed[0].members, directed[1]):
+            self.assertEqual(member.state == "WORKING", mascot.working)
+
+    def test_link_line_stays_between_the_rings_and_never_over_the_labels(self):
+        members = members_of(6)
+        s = scene(members, "id00", [members[0][0]], links=(("id00", "id03", True), ("id00", "id01", False), ("id02", "id05", False)))
+        geom = s[2]
+        for t in (1.0, 2.0, 2.4):
+            with Spy() as spy:
+                img = ed.render_mascot_view(s[0], s[1], geom, t)
+            for cx, cy, r in list(geom.rings) + [geom.lead_ring]:                       # dentro do anel não há violeta
+                inside = sum(1 for yy in range(cy - r + 6, cy + r - 5) for xx in range(cx - r + 6, cx + r - 5)
+                             if math.hypot(xx - cx, yy - cy) <= r - 6 and self.violet(img, (xx, yy, xx + 1, yy + 1)))
+                self.assertEqual(inside, 0)
+            for text, b in spy.items:                                                    # nem sobre os textos de nome e estado
+                if em.AREA_TOP + 14 <= (b[1] + b[3]) // 2 < em.AREA_BOTTOM:
+                    self.assertEqual(self.violet(img, b), 0, (t, text))
+
+    def test_at_most_four_links_are_drawn_and_listed(self):
+        members = members_of(7)
+        links = (("id00", "id01", True), ("id00", "id02", True), ("id00", "id03", False), ("id01", "id02", True),
+                 ("id02", "id03", True), ("id03", "id04", False))
+        view, mascots, geom, img, spy = self.render(members, "id00", ["id00"], links=links)
+        strip = next(t for t, b in spy.items if b[1] >= em.STRIP.y and ("→" in t or "↔" in t))
+        self.assertEqual(strip.count("→") + strip.count("↔"), echo_orbit.MAX_LINKS)
+
+    APPROVED = (("id00", "id01", True), ("id00", "id03", False), ("id01", "id03", True))   # Maestro->Builder, Maestro<->Research, Builder->Research
+
+    def captured_routes(self, links, t=2.2, name_of=None):
+        members = members_of(6)
+        view, mascots, geom = scene(members, "id00", ["id00", "id01", "id03"], links=links)
+        real, rec = echo_orbit.routes, {}
+
+        def wrap(*a):
+            rec["args"], rec["out"] = a, real(*a)
+            return rec["out"]
+        with mock.patch.object(echo_orbit, "routes", wrap), Spy() as texts:
+            img = ed.render_mascot_view(view, mascots, geom, t)
+        return view, geom, img, texts, rec["out"], rec["args"]
+
+    def test_the_three_approved_pairs_all_get_a_visible_safe_route(self):
+        view, geom, img, texts, shown, (links, centers, halves) = self.captured_routes(self.APPROVED)
+        self.assertEqual([(a, b, d) for a, b, d, _ in shown], list(view.links))        # nenhum par perdido (inclui Maestro<->Research)
+        for a, b, directed, pts in shown:
+            self.assertGreater(self.lit_on(img, self.base_frame(2.2), pts), 25, (a, b))                    # o traço está visível, não coberto por texto
+            for i, (cx, cy, r) in enumerate(centers):
+                lead = r == em.LEAD_R
+                x0, y0, x1, y1 = cx - halves[i], cy + r + em.LABEL_GAP, cx + halves[i], cy + r + em.LABEL_GAP + em.NAME_H + em.STATE_H
+                for x, y in pts:
+                    if i not in (a, b):                                                  # terceiros: anel + folga do halo/pulso
+                        self.assertGreaterEqual(math.hypot(x - cx, y - cy), r + (6 if lead else 0) + echo_orbit.LINK_CLEAR - 0.01)
+                    self.assertFalse(x0 - 4 <= x <= x1 + 4 and y0 - 4 <= y <= y1 + 4, (a, b, i))   # nunca sobre nome/estado
+            for i, end in ((a, pts[0]), (b, pts[-1])):                                   # nasce e termina na borda do agente
+                cx, cy, r = centers[i]
+                self.assertAlmostEqual(math.hypot(end[0] - cx, end[1] - cy), echo_orbit._gap(r), delta=0.5)
+
+    def test_strip_and_drawing_come_from_the_same_list_of_routes(self):
+        view, geom, img, texts, shown, _ = self.captured_routes(self.APPROVED)
+        strip = next(t for t, b in texts.items if b[1] >= em.STRIP.y and ("→" in t or "↔" in t))
+        names = [m.name for m in view.members]
+        expected = "   ·   ".join("%s %s %s" % (names[a], "→" if d else "↔", names[b]) for a, b, d, _ in shown)
+        self.assertEqual(strip, expected)
+        self.assertEqual(strip.count("→"), 2)
+        self.assertEqual(strip.count("↔"), 1)
+
+    def test_a_link_without_a_safe_route_is_neither_drawn_nor_listed(self):
+        echo_orbit._route.cache_clear()
+        with mock.patch.object(echo_orbit, "_blocked", return_value=True):
+            view, geom, img, texts, shown, _ = self.captured_routes(self.APPROVED)
+        echo_orbit._route.cache_clear()
+        self.assertEqual(shown, [])
+        self.assertEqual(self.violet(img, (0, 118, 1280, 490)), 0)
+        self.assertFalse(any("→" in t or "↔" in t for t, b in texts.items))
+        self.assertTrue(any("sem evidência" in t for t, _ in texts.items))
+
+    def test_direction_is_kept_in_the_route_and_neutral_links_have_no_arrow(self):
+        _, _, _, _, ab, (_, centers, _) = self.captured_routes((("id00", "id03", True),))
+        _, _, _, _, ba, _ = self.captured_routes((("id03", "id00", True),))
+        self.assertAlmostEqual(math.dist(ab[0][3][0], centers[0][:2]), echo_orbit._gap(centers[0][2]), delta=0.5)   # A: origem
+        self.assertAlmostEqual(math.dist(ab[0][3][-1], centers[3][:2]), echo_orbit._gap(centers[3][2]), delta=0.5)  # B: ponta
+        self.assertAlmostEqual(math.dist(ba[0][3][0], centers[3][:2]), echo_orbit._gap(centers[3][2]), delta=0.5)   # invertida
+        arrow = self.captured_routes((("id00", "id03", True),))[2]
+        plain = self.captured_routes((("id00", "id03", False),))[2]
+        tip = ab[0][3][-1]
+        box = (int(tip[0]) - 10, int(tip[1]) - 10, int(tip[0]) + 10, int(tip[1]) + 10)
+        self.assertGreater(self.violet(arrow, box), self.violet(plain, box) - 1)        # seta só quando direcional (ponta sólida)
+        self.assertNotEqual(arrow.tobytes(), plain.tobytes())
+
+    def test_the_pulse_travels_along_the_route_and_frames_differ(self):
+        _, _, img0, _, shown, _ = self.captured_routes(self.APPROVED, t=1.0)
+        img1 = self.captured_routes(self.APPROVED, t=1.6)[2]
+        self.assertNotEqual(img0.tobytes(), img1.tobytes())
+        self.assertGreater(self.lit_on(img1, self.base_frame(1.6), shown[0][3]), 25)
+
+    def lit_on(self, img, base, pts):
+        """Amostras do trajeto onde o quadro difere do quadro sem ligações (o traço fino não é violeta puro)."""
+        return sum(1 for x, y in pts[2:-2]
+                   if sum(abs(a - b) for a, b in zip(img.getpixel((int(x), int(y))), base.getpixel((int(x), int(y))))) > 30)
+
+    def base_frame(self, t):
+        view, mascots, geom = scene(members_of(6), "id00", ["id00", "id01", "id03"])
+        return ed.render_mascot_view(view, mascots, geom, t)
+
+    def test_links_are_ignored_while_the_source_is_unavailable(self):
+        members = members_of(6)
+        view, mascots, geom = scene(members, "id00", banner="FONTE INDISPONÍVEL", links=(("id00", "id01", True),))
+        self.assertEqual(view.links, ())
+        self.assertEqual(self.violet(ed.render_mascot_view(view, mascots, geom, 1.0), (0, 118, 1280, 490)), 0)
+
+    def test_footer_lists_each_provider_once_with_unavailable_marker_and_no_consumption_numbers(self):
+        members = members_of(6)
+        view, mascots, geom, img, spy = self.render(members, "id00", {"id00": "codex", "id01": "codex", "id02": "claude",
+                                                                      "id03": "UNKNOWN"})
+        self.assertEqual(view.providers, ("Claude", "Codex"))
+        foot = [t for t, b in spy.items if b[1] >= em.FOOTER.y - 30]
+        self.assertEqual((foot.count("Claude"), foot.count("Codex")), (1, 1))
+        self.assertEqual(foot.count("consumo indisponível"), 2)                         # provedor conhecido sem dados: marcador
+        self.assertIn("PROVIDER", "".join(foot))                                        # título (desenhado letra a letra)
+        self.assertFalse(any(ch.isdigit() or ch in "%$€" for t in foot for ch in t))     # nada de consumo, janela 5h/7d ou moeda
+        self.assertNotIn("5h", foot)
+        self.assertNotIn("7d", foot)
+
+    def test_footer_fits_every_provider_count_inside_its_slots_with_the_fixed_height(self):
+        names = ["Prov%02d" % i for i in range(20)]
+        for n in (0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 20):
+            members = members_of(6)
+            view = ed.build_view("Echo", "id00", members, {"id00": "codex"}, providers=tuple(names[:n]))
+            mascots, geom = em.build([m[0] for m in members], "id00")
+            with Spy() as spy:
+                img = ed.render_mascot_view(view, mascots, geom, 1.0)
+            slots = em.provider_slots(n)
+            foot = [(t, b) for t, b in spy.items if b[1] >= em.FOOTER.y - 2]
+            for name, (slot, _) in zip(names, slots):
+                hit = [b for t, b in foot if t == name]
+                self.assertEqual(len(hit), 1, (n, name))
+                b = hit[0]
+                self.assertTrue(slot.x <= b[0] and b[2] <= slot.x + slot.w and slot.y <= b[1] and b[3] <= slot.y + slot.h, (n, name))
+            self.assertEqual(img.size, (1280, 720))
+            self.assertEqual(img.getpixel((20, em.FOOTER.y + em.FOOTER.h + 2)), echo_orbit.BG)    # altura do rodapé não cresce
+
+    def test_footer_messages_for_no_provider_and_for_unavailable_source(self):
+        members = members_of(6)
+        _, _, _, _, spy = self.render(members, "id00", [])
+        self.assertTrue(any("Nenhum provedor" in t for t, _ in spy.items))
+        view, mascots, geom = scene(members, "id00", banner="FONTE INDISPONÍVEL", providers=("Codex",))
+        with Spy() as spy:
+            ed.render_mascot_view(view, mascots, geom, 1.0)
+        texts = [t for t, _ in spy.items]
+        self.assertTrue(any("Provedores indisponíveis" in t for t in texts))
+        self.assertNotIn("Codex", texts)
+
+    def test_unavailable_source_shows_banner_neutral_poses_and_no_stale_activity_in_orbit_and_grid(self):
+        banner = "FONTE INDISPONÍVEL: dados anteriores ocultados"
+        for n in (6, 12):
+            members = members_of(n)
+            view, mascots, geom = scene(members, "id00", ["id00", "id03"])
+            for m in mascots:
+                m.set_working(False, 5.0)
+            view = ed.build_view("Echo", "id00", members, None, banner)
+            with Spy() as spy:
+                a = ed.render_mascot_view(view, mascots, geom, 6.0)
+            b = ed.render_mascot_view(view, mascots, geom, 7.3)
+            self.assertIsNone(ImageChops.difference(a, b).getbbox())                   # nada se move: sem atividade velha
+            texts = [t for t, _ in spy.items]
+            self.assertTrue(any("FONTE INDISPONÍVEL" in t for t in texts))
+            self.assertNotIn("WORKING", texts)
+            self.assertNotIn("UNKNOWN", texts)
+            self.assertEqual(texts.count("—"), n)
+            if geom.layout == "orbit":
+                self.assertIn("SEM FONTE", texts)
+                self.assertEqual(a.getpixel((em.STRIP.x + 4, em.STRIP.y + 4)), echo_orbit.ALERT)    # aviso na faixa
+                cx, cy, r = geom.lead_ring
+                self.assertFalse(all(abs(p - q) < 60 for p, q in zip(ring_px(a, geom.lead_ring, 5), echo_orbit.GOLD_RING)))
+            else:
+                self.assertEqual(a.getpixel((20, 120)), ed.RED)                         # faixa de aviso da grade
+
+    def test_layout_is_fixed_so_nothing_moves_when_the_banner_appears(self):
+        members = members_of(6)
+        view, mascots, geom = scene(members, "id00", ["id00"])
+        plain = ed.render_mascot_view(view, mascots, geom, 1.0)
+        banner = ed.render_mascot_view(ed.build_view("Echo", "id00", members, None, "FONTE INDISPONÍVEL"), mascots, geom, 1.0)
+        self.assertEqual(geom, em.geometry(5, True))
+        for cx, cy, r in list(geom.rings) + [geom.lead_ring]:                            # os anéis seguem nos mesmos lugares
+            for img in (plain, banner):
+                self.assertNotEqual(img.getpixel((cx, cy - r)), echo_orbit.BG)
+        strip = (em.STRIP.x, em.STRIP.y, em.STRIP.x + em.STRIP.w, em.STRIP.y + em.STRIP.h)
+        self.assertNotEqual(plain.crop(strip).tobytes(), banner.crop(strip).tobytes())          # o aviso entra só na faixa
+
+    def test_native_layers_and_extras_stay_inside_their_ring_for_every_shape_and_never_touch_the_layer_edge(self):
+        members = members_of(12)
+        view, mascots, geom = scene(members, "id00", [m[0] for m in members])             # todos WORKING: extras visíveis
+        shapes = em.assign([m[0] for m in members])
+        self.assertEqual(len({shape for shape, _ in shapes.values()}), 12)                # as 12 formas da biblioteca
+        for lead_flag, radius in ((True, em.LEAD_R), (False, em.SAT_R)):
+            for ident, (shape, colour) in sorted(shapes.items()):
+                m = em.Mascot(shape, colour, em.mascot_size(em.LEAD_MASCOT_H if lead_flag else em.SAT_MASCOT_H), em.phase_of(ident))
+                m.set_working(True, 0.0)
+                w, h = m.size
+                mask = Image.new("L", (w, h), 0)
+                ImageDraw.Draw(mask).ellipse((w / 2 - radius, h / 2 - radius, w / 2 + radius, h / 2 + radius), fill=255)
+                outside_ring = ImageChops.invert(mask)
+                for k in range(0, 90, 3):                                                   # 6 s: olhos, piscadas, extras
+                    alpha = m.layer(1.0 + k / FPS).getchannel("A")
+                    solid = alpha.point(lambda v: 255 if v > 24 else 0)
+                    self.assertIsNone(ImageChops.multiply(solid, outside_ring).getbbox(), (shape, lead_flag, k))   # cabe no anel
+                    edges = [alpha.crop((0, 0, w, 1)), alpha.crop((0, h - 1, w, h)), alpha.crop((0, 0, 1, h)), alpha.crop((w - 1, 0, w, h))]
+                    self.assertTrue(all(e.getbbox() is None for e in edges), (shape, k))      # nada encosta na borda da camada
+
+    def test_animation_state_and_phases_survive_the_new_layout(self):
+        view, mascots, geom = scene(members_of(6), "id00", ["id00", "id02"])
+        starts = [m.anim.inicio for m in mascots]
+        for k in range(30):
+            ed.render_mascot_view(view, mascots, geom, 2.0 + k / FPS)
+        self.assertEqual(starts, [m.anim.inicio for m in mascots])                      # desenhar não reinicia ninguém
+        self.assertEqual([m.working for m in mascots], [True, False, True, False, False, False])
+        a = ed.render_mascot_view(view, mascots, geom, 3.0)
+        b = ed.render_mascot_view(view, mascots, geom, 3.4)
+        tile = lambda img, box: img.crop((box.x, box.y, box.x + box.w, box.y + box.h))
+        moved = [i for i, box in enumerate([geom.lead] + list(geom.tiles)) if ImageChops.difference(tile(a, box), tile(b, box)).getbbox()]
+        self.assertEqual(moved, [0, 2])                                                 # só líder e Reviewer (WORKING) se mexem
+        sizes = (mascots[0].size, mascots[1].size)
+        self.assertEqual(sizes, (em.mascot_size(em.LEAD_MASCOT_H), em.mascot_size(em.SAT_MASCOT_H)))
+
+    def test_orbit_frame_fits_the_15_fps_budget_and_states_stay_pose_neutral_without_activity(self):
+        view, mascots, geom = scene(members_of(6), "id00", ["id00", "id01", "id02"],
+                                    links=(("id00", "id01", True), ("id01", "id02", False)))
+        start = time.perf_counter()
+        for k in range(30):
+            ed.render_mascot_view(view, mascots, geom, 1.0 + k / FPS)
+        self.assertLess((time.perf_counter() - start) / 30, 1 / FPS / 2)                # folga: metade do período
+        idle = scene(members_of(6), "id00", [])
+        a, b = (ed.render_mascot_view(idle[0], idle[1], idle[2], t) for t in (1.0, 2.7))
+        self.assertIsNone(ImageChops.difference(a, b).getbbox())                        # UNKNOWN: estático e sem extras
+
+    def test_fixture_png_is_written_for_each_cardinality_and_the_cp008_usb_frame_shape_is_unchanged(self):
+        with tempfile.TemporaryDirectory(prefix="echo-cp009-") as tmp:
+            for n in (0, 1, 6, 8, 12, 64):
+                members = members_of(n)
+                view, mascots, geom = scene(members, "id00" if n else None, ["id00"] if n else [])
+                img = ed.render_mascot_view(view, mascots, geom, 1.0)
+                path = Path(tmp) / ("n%d.png" % n)
+                img.save(path)
+                with Image.open(path) as shown:
+                    self.assertEqual(shown.size, (1280, 720))
+                self.assertEqual(ed.to_native(img).size, (720, 1280))
+        self.assertEqual(ed.render_view(ed.fixture_view()).size, (1280, 720))              # caminho estático legado
 
 
 class FakeClock:
@@ -417,6 +940,38 @@ class Pipeline(unittest.TestCase):
             slot.put(i)
         self.assertEqual(slot.get(), 999)
         self.assertFalse(hasattr(slot, "get_nowait"))
+
+    def test_acquirer_publishes_distinct_provider_names_and_never_invents_links(self):
+        slot, stop = es.Latest(), threading.Event()
+        gen0 = (1, 2)
+        acq = es.Acquirer("c", ["x", "y", "z", "w"], gen0, 1.0, slot, stop, clock=self.clock,
+                          read=lambda cid, ids_: (gen0, {"x": "codex", "y": "codex", "z": "claude", "w": "UNKNOWN"}))
+        acq.step()
+        snap = slot.get()
+        self.assertEqual((snap.providers, snap.links), (("Claude", "Codex"), ()))      # sem repetição, sem desconhecido, sem ligação
+        self.assertEqual(snap.working, frozenset({"x", "y", "z", "w"}))
+        for text in repr(snap).split("'"):
+            self.assertNotIn("chan", text)                                              # só nomes de provedor, nunca ID de canal
+        down = es.Acquirer("c", ["x"], gen0, 1.0, slot, stop, clock=self.clock,
+                           read=lambda cid, ids_: (_ for _ in ()).throw(eo.SourceUnavailable("a")))
+        down.step()
+        self.assertEqual((slot.get().providers, slot.get().links), ((), ()))            # fonte indisponível: nada herdado
+
+    def test_run_animates_links_every_period_even_with_nobody_working_and_stops_when_evidence_goes(self):
+        evidence = es.Snapshot(frozenset(), links=(("a-1", "a-2", True),))
+        code, err = self.run_loop({1: evidence, 12: es.Snapshot(frozenset())}, 20)
+        frames = FakeTela.instances[0].frames
+        self.assertEqual(code, 0)
+        self.assertGreaterEqual(len(frames), 12)                    # enquanto há ligação, um quadro por período
+        self.assertGreater(len(set(frames[:11])), 8)                # o pulso se move
+        self.assertLessEqual(len(frames), 12 + 2 + 1)               # sem evidência volta ao estático (1 quadro) + "encerrado"
+
+    def test_run_shows_providers_from_the_snapshot_and_changes_count_once(self):
+        snap = es.Snapshot(frozenset({"a-1"}), providers=("Claude", "Codex"))
+        code, err = self.run_loop({1: snap, 6: es.Snapshot(frozenset({"a-1"}), providers=("Codex",))}, 10)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.metrics(err)["state_changes"], 2)     # a troca de provedores é uma mudança de retrato
+        self.assertNotIn("Codex", err)                              # métricas agregadas: sem nomes
 
 
 class MetricsUnit(unittest.TestCase):

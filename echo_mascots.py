@@ -20,7 +20,7 @@ except ImportError:  # modo estático (007) segue funcionando sem o pacote
 
 RGB = Tuple[int, int, int]
 PACKAGE = "vivo"
-W = 1280
+W, H = 1280, 720
 TOP, BOTTOM, MARGIN, GAP, LEAD_H = 148, 704, 40, 14, 200
 ASPECT = 156 / 170            # largura/altura da camada do mascote no palco do pacote
 MAX_MASCOT_H = 150
@@ -96,6 +96,11 @@ class Geometry:
     lead_mascot: Tuple[int, int]
     tiles: Tuple[Box, ...]
     tile_mascot: Tuple[int, int]
+    layout: str = "grid"                       # "orbit" (Mission Control orbital) ou "grid" (fallback legível)
+    lead_ring: Optional[Tuple[int, int, int]] = None      # (cx, cy, raio) do anel do líder (só na órbita)
+    rings: Tuple[Tuple[int, int, int], ...] = ()          # (cx, cy, raio) de cada satélite, na ordem de `tiles`
+    strip: Optional[Box] = None                # faixa de comunicação e delegação (só na órbita)
+    footer: Optional[Box] = None               # faixa reservada ao consumo dos provedores (só na órbita)
 
 
 def mascot_size(h: int) -> Tuple[int, int]:
@@ -103,7 +108,90 @@ def mascot_size(h: int) -> Tuple[int, int]:
     return max(16, round(h * ASPECT)), h
 
 
+# ---------------------------------------------------------------- Mission Control orbital: líder no eixo, demais em órbita
+AREA_TOP, AREA_BOTTOM = 118, 486                  # área orbital (canal e cabeçalho acima; faixa de comunicação abaixo)
+STRIP = Box(MARGIN - 8, 494, W - 2 * (MARGIN - 8), 42)          # comunicação e delegação (futuro)
+FOOTER = Box(MARGIN - 8, 586, W - 2 * (MARGIN - 8), 112)        # consumo dos provedores; altura fixa
+ORBIT_MAX = 7                                     # satélites na órbita; acima disso, a grade existente
+LEAD_R, SAT_R = 70, 58                            # raio dos anéis (satélite ~+16% sobre a prévia r2 aprovada, de 50)
+LEAD_MASCOT_H, SAT_MASCOT_H = 116, 96             # camada do Animador; extras (engrenagem, linhas) ficam dentro do anel
+LABEL_W, NAME_H, STATE_H, LABEL_GAP = 150, 24, 18, 6
+ORBIT_CX, SLOT_CY, SLOT_RX, SLOT_RY = W // 2, 304, 530, 76
+# posições dos satélites: deslocamento horizontal em relação ao eixo e metade da órbita (u = acima, l = abaixo)
+_SLOTS = {
+    1: ((0, "l"),),
+    2: ((-300, "l"), (300, "l")),
+    3: ((-380, "l"), (0, "l"), (380, "l")),
+    4: ((-450, "u"), (-200, "l"), (200, "l"), (450, "u")),
+    5: ((-480, "u"), (-290, "l"), (0, "l"), (290, "l"), (480, "u")),
+    6: ((-500, "u"), (-330, "l"), (-165, "l"), (165, "l"), (330, "l"), (500, "u")),
+    7: ((-510, "u"), (-340, "l"), (-170, "l"), (0, "l"), (170, "l"), (340, "l"), (510, "u")),
+}
+
+
+def _overlap(a: Box, b: Box) -> bool:
+    return not (a.x + a.w <= b.x or b.x + b.w <= a.x or a.y + a.h <= b.y or b.y + b.h <= a.y)
+
+
+def _footprint(cx: int, cy: int, r: int) -> Box:
+    """Área ocupada por um agente: anel, nome e estado abaixo."""
+    return Box(cx - LABEL_W // 2, cy - r, LABEL_W, 2 * r + LABEL_GAP + NAME_H + STATE_H)
+
+
+def orbit_fits(g: Geometry) -> bool:
+    """Confere, antes de usar a órbita: tudo dentro da área, sem sobreposição e com mascote e texto de tamanho útil."""
+    boxes = list(g.tiles) + ([g.lead] if g.lead else [])
+    inside = all(MARGIN <= b.x and b.x + b.w <= W - MARGIN and AREA_TOP <= b.y and b.y + b.h <= AREA_BOTTOM for b in boxes)
+    apart = all(not _overlap(a, b) for i, a in enumerate(boxes) for b in boxes[i + 1:])
+    useful = all(m[1] <= 2 * r for m, r in [(g.tile_mascot, SAT_R), (g.lead_mascot, LEAD_R)]) and g.tile_mascot[1] >= 48
+    strips = g.strip and g.footer and not any(_overlap(b, s) for b in boxes for s in (g.strip, g.footer)) \
+        and g.footer.y + g.footer.h <= H
+    return bool(inside and apart and useful and strips)
+
+
+def _orbit(n_rest: int, has_lead: bool) -> Optional[Geometry]:
+    """Líder (se houver) no eixo central e até 7 agentes em órbita; sem líder o eixo fica vazio. None se não couber."""
+    if n_rest > ORBIT_MAX or not (n_rest or has_lead):
+        return None
+    lead_ring = (ORBIT_CX, AREA_TOP + 12 + LEAD_R, LEAD_R)       # sobra espaço acima para a etiqueta LÍDER
+    lead = _footprint(*lead_ring) if has_lead else None
+    rings = []
+    for dx, half in _SLOTS.get(n_rest, ()):
+        k = math.sqrt(max(0.0, 1 - (dx / SLOT_RX) ** 2)) * SLOT_RY
+        rings.append((ORBIT_CX + dx, round(SLOT_CY + (k if half == "l" else -k)), SAT_R))
+    tiles = tuple(_footprint(*r) for r in rings)
+    g = Geometry(lead, mascot_size(LEAD_MASCOT_H), tiles, mascot_size(SAT_MASCOT_H), "orbit",
+                 lead_ring if has_lead else None, tuple(rings), STRIP, FOOTER)
+    return g if orbit_fits(g) else None
+
+
+FOOTER_GAP, MIN_PROVIDER_W, WIDE_MAX = 10, 180, 3
+
+
+def provider_slots(n: int, box: Box = FOOTER) -> List[Tuple[Box, str]]:
+    """Retângulos de provedores no rodapé, de altura total fixa: até 3 largos (nome e situação), depois uma linha
+    compacta enquanto cada retângulo tiver >= 180 px, e só então mais linhas. Nunca omite provedor."""
+    if n <= 0:
+        return []
+    if n <= WIDE_MAX:
+        per_row, rows, mode, cap_h = n, 1, "wide", 72
+    else:
+        per_row, rows, mode, cap_h = n, 1, "compact", 56
+        while (box.w - FOOTER_GAP * (per_row - 1)) // per_row < MIN_PROVIDER_W and per_row > 1:
+            rows += 1
+            per_row = math.ceil(n / rows)
+    w = min(392 if mode == "wide" else box.w, (box.w - FOOTER_GAP * (per_row - 1)) // per_row)
+    h = min(cap_h, (box.h - FOOTER_GAP * (rows - 1)) // rows)
+    return [(Box(box.x + (i % per_row) * (w + FOOTER_GAP), box.y + (i // per_row) * (h + FOOTER_GAP), w, h), mode)
+            for i in range(n)]
+
+
 def geometry(n_rest: int, has_lead: bool) -> Geometry:
+    """Constelação quando couber (líder no centro, até 6 ao redor); senão a grade legível, sem omitir ninguém."""
+    return _orbit(n_rest, has_lead) or _grid(n_rest, has_lead)
+
+
+def _grid(n_rest: int, has_lead: bool) -> Geometry:
     """Cartão do líder (se houver) e a grade de ladrilhos dos demais, na área fixa abaixo do cabeçalho."""
     top = TOP
     lead = None

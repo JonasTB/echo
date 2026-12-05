@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable, Dict, FrozenSet, List, Optional
+from typing import Callable, Dict, FrozenSet, List, Optional, Tuple
 
 import echo_demo as ed
 import echo_mascots as em
@@ -32,6 +32,8 @@ class Snapshot:
     banner: Optional[str] = None     # aviso quando a fonte está indisponível/mudou
     fatal: Optional[int] = None      # código de saída quando a aquisição não pode continuar
     message: str = ""
+    providers: Tuple[str, ...] = ()  # nomes dos provedores em uso (sem repetição); nunca IDs nem conteúdo
+    links: Tuple[Tuple[str, str, bool], ...] = ()   # (id origem, id destino, direcional) COM evidência; a fonte atual não traz
 
 
 class Latest:
@@ -70,7 +72,7 @@ class Acquirer(threading.Thread):
             if gen != self.gen0:
                 self.slot.put(Snapshot(frozenset(), "FONTE MUDOU: composição pode estar defasada; reinicie o Echo"))
             else:
-                self.slot.put(Snapshot(frozenset(working)))
+                self.slot.put(Snapshot(frozenset(working), providers=ed.provider_labels(working.values())))
         except eo.SourceUnavailable:
             self.fails += 1
             self.slot.put(Snapshot(frozenset(), "FONTE INDISPONÍVEL: dados anteriores ocultados"))
@@ -210,15 +212,16 @@ def run(args, err, ombro=None, clock: Callable[[], float] = time.monotonic,
                 code = snap.fatal
                 break
             now = clock()
-            current = (snap.working, snap.banner)
+            current = (snap.working, snap.banner, snap.providers, snap.links)
             if current != applied:                 # retrato diferente: só aí as transições chegam aos Animadores
                 for aid, mascot in zip(ids, mascots):
                     mascot.set_working(aid in snap.working and not snap.banner, now)
-                view = ed.build_view(channel, lead, members, {a: "" for a in snap.working} if not snap.banner else None, snap.banner)
+                view = ed.build_view(channel, lead, members, {a: "" for a in snap.working} if not snap.banner else None,
+                                     snap.banner, links=snap.links, providers=snap.providers)
                 if applied is not None:
                     metrics.change()
                 applied = current
-            if any(m.working for m in mascots) or sent != current:       # animado, ou estático ainda não enviado
+            if any(m.working for m in mascots) or view.links or sent != current:   # animado, ou estático ainda não enviado
                 t0 = time.perf_counter()
                 img = ed.to_native(ed.render_mascot_view(view, mascots, geom, now), args.flip)
                 t1 = time.perf_counter()
