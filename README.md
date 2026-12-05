@@ -12,6 +12,7 @@ python3 echo_observer.py --live                     # observação real, opt-in 
 python3 echo_observer.py --live --watch
 python3 echo_observer.py --openbot                  # consulta pontual: turnos ativos do OpenBot
 python3 echo_observer.py --openbot --watch          # leituras repetidas (padrão 0,5 s); imprime base e depois só diferenças
+python3 echo_observer.py --openbot-roster --channel-id ID   # composição declarada de um canal (consulta pontual)
 python3 -B -m unittest discover -s tests            # testes (fixtures sintéticas; -B evita __pycache__)
 ```
 
@@ -59,6 +60,21 @@ openbot  codex  agente=NOME  canal=NOME  WORKING
   evidência encerra com 5, caminho inseguro com 3, Ctrl-C com 0. Estado só em memória (até 32 turnos).
   Diferenças são entre amostras: atividade inteira entre duas leituras, reinício sem troca do arquivo e
   reutilização de inode não são detectados. O provedor é o do turno, não o do modelo.
+- `--openbot-roster (--channel-id ID | --channel-name NOME)`: consulta pontual (um processo, sem watch,
+  `--interval` nem `--stale-after`) da composição declarada do canal, com os mesmos controles de abertura,
+  `mode=ro`/`query_only`, transação curta e orçamento cooperativo de 500 ms. O ID é a seleção estável; o nome
+  é só filtro e dá erro (5) se mais de um canal corresponder ou nenhum. Participantes vêm de
+  `channel_json.members[].agentId`, não de threads ou turnos: membro sem turno aparece. Líder (`leadAgentId`)
+  só é marcado se for texto e pertencer à lista; senão `lider=UNKNOWN` e o roster segue. Por membro: rótulo
+  opaco da execução, nome sanitizado (duplicados marcados), `modelo` da coluna `projection_agents.model`,
+  `provedor_configurado=UNKNOWN` (sem fonte comprovada), `provedor_efetivo` do turno ativo do membro neste
+  canal, e `estado=WORKING` só com turno `running` comprovado; senão `UNKNOWN` (nunca `IDLE`). Até 64 membros.
+  Metadados inválidos (JSON, `members` não array, `agentId` não textual/duplicado/sem agente, modelo não
+  textual, esquema) encerram com 5, sem roster parcial. Saídas 3 e 4 como no modo pontual. Superfície de
+  dados lida: `projection_channels` (nome, `members[].agentId`, `leadAgentId`), `projection_agents`
+  (`agent_id`, nome, `model`) e a ligação turno/thread/sessão; nunca instruções, memória, avatar ou
+  conteúdo. IDs nativos nunca são impressos. Validado só em fixtures e, uma vez, em leitura pontual de
+  cardinalidade; a projeção pode estar defasada em relação ao runtime.
 - O banco é lido por caminho (a API do SQLite não abre por descritor): uma troca entre a checagem e a
   abertura não é totalmente eliminada. Risco residual aceito pelo Tech Lead.
 

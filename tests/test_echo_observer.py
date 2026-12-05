@@ -687,5 +687,187 @@ class OpenBotWatch(unittest.TestCase):
                 self.assertEqual(r.call_args[0][0].interval, 2.0)
 
 
+# ---------------------------------------------------------------- --openbot-roster (banco SINTÉTICO)
+class OpenBotRoster(Base):
+    """Composição declarada do canal (members[].agentId), independente de threads e turnos."""
+
+    def setUp(self):
+        super().setUp()
+        self.ob = OpenBot("test_read_only_database_and_sidecars_unchanged")
+        self.ob.setUp()
+        self.addCleanup(self.ob.doCleanups)
+        self.w = self.ob.w
+        self.w.execute("ALTER TABLE projection_agents ADD COLUMN model TEXT")
+        self.n = 0
+
+    def agent(self, aid, name="Ag", model="modelo-x", agent_json=None):
+        self.w.execute("INSERT INTO projection_agents(agent_id, agent_json, model) VALUES(?,?,?)",
+                       (aid, agent_json if agent_json is not None else json.dumps(
+                           {"name": name, "provider": "claude", "memory": SECRET, "avatar": "file:///" + SECRET}), model))
+
+    def channel(self, cid="chan-r", name="Echo", members=None, lead="UNSET", raw=None):
+        doc = {"name": name, "instructions": SECRET, "avatar": SECRET}
+        if members is not None:
+            doc["members"] = members
+        if lead != "UNSET":
+            doc["leadAgentId"] = lead
+        self.w.execute("INSERT INTO projection_channels VALUES(?,?)", (cid, raw if raw is not None else json.dumps(doc)))
+
+    def work(self, aid, cid="chan-r", provider="codex", status="running"):
+        self.n += 1
+        t, th, ps = "rt-%d" % self.n, "rth-%d" % self.n, "rps-%d" % self.n
+        self.w.execute("INSERT INTO projection_threads VALUES(?,?,?)", (th, aid, t))
+        self.w.execute("INSERT INTO projection_channel_contexts VALUES(?,?,?)", (th, aid, cid))
+        self.w.execute("INSERT INTO projection_provider_sessions VALUES(?,?,?,?)", (ps, th, provider, "active"))
+        self.w.execute("INSERT INTO projection_turns VALUES(?,?,?,?)", (t, th, ps, status))
+
+    def run_r(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"HOME": str(self.ob.home)}), mock.patch.object(sys, "stderr", err):
+            code = eo.main(["--openbot-roster", *args], out=out)
+        return code, out.getvalue(), err.getvalue()
+
+    def basic(self, lead="a-1"):
+        self.agent("a-1", "Maestro", "modelo-m")
+        self.agent("a-2", "Sem Turno", None)
+        self.agent("a-3", "Maestro", "modelo-n")                       # nome duplicado
+        self.channel(members=[{"agentId": "a-1", "role": SECRET}, {"agentId": "a-2"}, {"agentId": "a-3"}], lead=lead)
+
+    def test_member_without_turn_duplicate_names_leader_model_and_effective_provider(self):
+        self.basic()
+        self.work("a-1", provider="codex")
+        self.work("a-3", cid="outro-canal", provider="grok")           # turno de outro canal não conta
+        self.work("a-2", provider="claude", status="completed")        # não running não conta
+        code, out, err = self.run_r("--channel-id", "chan-r")
+        self.assertEqual(code, 0, err)
+        members = [l for l in out.splitlines() if l.startswith("membro")]
+        self.assertEqual(len(members), 3)
+        self.assertEqual(len([l for l in members if "nome=Maestro" in l and "nome duplicado" in l]), 2)
+        working = [l for l in members if "estado=WORKING" in l]
+        self.assertEqual(len(working), 1)
+        self.assertIn("provedor_efetivo=codex", working[0])
+        self.assertIn("modelo=modelo-m", working[0])
+        self.assertIn("lider", working[0])
+        sem = [l for l in members if "nome=Sem Turno" in l][0]                 # membro sem turno aparece
+        self.assertIn("estado=UNKNOWN", sem)
+        self.assertIn("provedor_efetivo=UNKNOWN", sem)
+        self.assertIn("modelo=UNKNOWN", sem)
+        self.assertTrue(all("provedor_configurado=UNKNOWN" in l for l in members))   # decoy "claude" do cadastro ignorado
+        self.assertNotIn("IDLE", out)
+        for forbidden in (SECRET, "a-1", "a-2", "a-3", "chan-r", "rt-", "rth-", "avatar", str(self.ob.home)):
+            self.assertNotIn(forbidden, out + err)
+        self.assertEqual(len({l.split()[1] for l in members}), 3)              # rótulos distintos
+
+    def test_selection_by_name_is_a_filter_and_ambiguity_or_absence_is_an_error(self):
+        self.basic()
+        self.assertEqual(self.run_r("--channel-name", "Echo")[0], 0)
+        self.channel(cid="chan-2", name="Echo", members=[])
+        code, out, err = self.run_r("--channel-name", "Echo")
+        self.assertEqual((code, out), (5, ""))
+        self.assertIn("ambígua", err)
+        self.assertNotIn("chan-", err)
+        self.assertEqual(self.run_r("--channel-id", "chan-r")[0], 0)           # ID estável resolve
+        self.assertEqual(self.run_r("--channel-name", "Nenhum")[0:2], (5, ""))
+        self.assertEqual(self.run_r("--channel-id", "chan-inexistente")[0:2], (5, ""))
+
+    def test_leader_only_with_consistent_link(self):
+        self.basic()
+        members = [{"agentId": "a-1"}, {"agentId": "a-2"}, {"agentId": "a-3"}]
+        out = self.run_r("--channel-id", "chan-r")[1]
+        self.assertIn("lider=consistente", out)
+        self.assertEqual(len([l for l in out.splitlines() if l.startswith("membro") and l.endswith("  lider")]), 1)
+        for lead in ("fora-do-conjunto", 42, None, {"x": 1}):
+            self.w.execute("DELETE FROM projection_channels")
+            self.channel(members=members, lead=lead)
+            code, out, err = self.run_r("--channel-id", "chan-r")
+            self.assertEqual(code, 0, (lead, err))
+            self.assertIn("lider=UNKNOWN", out)
+            self.assertEqual([l for l in out.splitlines() if l.startswith("membro") and l.endswith("  lider")], [])
+        self.w.execute("DELETE FROM projection_channels")
+        self.channel(members=members)                              # ausente
+        code, out, _ = self.run_r("--channel-id", "chan-r")
+        self.assertEqual(code, 0)
+        self.assertIn("lider=UNKNOWN", out)
+        self.assertEqual(len([l for l in out.splitlines() if l.startswith("membro")]), 3)
+
+    def test_invalid_metadata_is_an_explicit_error_without_partial_roster(self):
+        self.agent("a-1", "Um")
+        self.agent("a-2", "Dois")
+        cases = {
+            "members objeto": {"members": {"agentId": "a-1"}},
+            "members texto": {"members": "a-1"},
+            "id não textual": {"members": [{"agentId": "a-1"}, {"agentId": 7}]},
+            "elemento não objeto": {"members": [{"agentId": "a-1"}, "a-2"]},
+            "id duplicado": {"members": [{"agentId": "a-1"}, {"agentId": "a-1"}]},
+            "id não resolvido": {"members": [{"agentId": "a-1"}, {"agentId": "fantasma"}]},
+            "sem agentId": {"members": [{"agentId": "a-1"}, {"x": 1}]},
+            "mais de 64": {"members": [{"agentId": "a-%d" % i} for i in range(65)]},
+            "sem members": {},
+        }
+        for label, doc in cases.items():
+            self.w.execute("DELETE FROM projection_channels")
+            self.channel(members=doc.get("members"), name="Echo") if "members" in doc else self.channel(name="Echo")
+            code, out, err = self.run_r("--channel-id", "chan-r")
+            self.assertEqual((code, out), (5, ""), label)
+            self.assertNotIn("fantasma", err)
+        self.w.execute("DELETE FROM projection_channels")
+        self.channel(raw="{não é json")
+        self.assertEqual(self.run_r("--channel-id", "chan-r")[0:2], (5, ""))
+        self.w.execute("DELETE FROM projection_channels")
+        self.channel(members=[{"agentId": "a-1"}])
+        self.w.execute("UPDATE projection_agents SET model = x'00ff' WHERE agent_id='a-1'")   # modelo não textual
+        self.assertEqual(self.run_r("--channel-id", "chan-r")[0:2], (5, ""))
+
+    def test_exactly_64_members_pass_and_names_models_are_sanitized(self):
+        for i in range(64):
+            self.agent("a-%d" % i, "N\x1b[31m%d\x07" % i if i == 0 else "N%d" % i, "m" * 300 if i == 0 else "m")
+        self.channel(members=[{"agentId": "a-%d" % i} for i in range(64)])
+        code, out, err = self.run_r("--channel-id", "chan-r")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len([l for l in out.splitlines() if l.startswith("membro")]), 64)
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("m" * 101, out)
+
+    def test_unavailable_and_unsafe_paths_keep_exit_codes_and_database_is_unchanged(self):
+        self.basic()
+        before = hashlib.sha256(self.ob.db.read_bytes()).hexdigest()
+        files = self.ob.files()
+        self.assertEqual(self.run_r("--channel-id", "chan-r")[0], 0)
+        self.assertEqual((hashlib.sha256(self.ob.db.read_bytes()).hexdigest(), self.ob.files()), (before, files))
+        os.remove(str(self.ob.db) + "-shm")
+        self.assertEqual(self.run_r("--channel-id", "chan-r")[0:2], (4, ""))
+        self.ob.db.unlink()
+        self.assertEqual(self.run_r("--channel-id", "chan-r")[0:2], (4, ""))
+
+    def test_incompatible_schema_is_an_explicit_error(self):
+        self.basic()
+        self.w.execute("ALTER TABLE projection_agents RENAME COLUMN model TO outra")
+        self.assertEqual(self.run_r("--channel-id", "chan-r")[0:2], (5, ""))
+
+    def test_arguments_are_validated_before_opening_anything(self):
+        shutil.rmtree(self.ob.dbdir)
+        for args in (["--openbot-roster"], ["--openbot-roster", "--channel-id", "x", "--channel-name", "y"],
+                     ["--openbot-roster", "--channel-id", "x", "--watch"],
+                     ["--openbot-roster", "--channel-id", "x", "--interval", "1"],
+                     ["--openbot-roster", "--channel-id", "x", "--stale-after", "9"],
+                     ["--openbot-roster", "--channel-id", ""],
+                     ["--openbot-roster", "--channel-id", "x", "--openbot"],
+                     ["--openbot", "--channel-id", "x"], ["--live", "--channel-name", "x"]):
+            with self.assertRaises(SystemExit) as e, mock.patch.object(sys, "stderr", io.StringIO()):
+                with mock.patch.dict(os.environ, {"HOME": str(self.ob.home)}):
+                    eo.main(args, out=io.StringIO())
+            self.assertEqual(e.exception.code, 2, args)
+
+    def test_continuous_watch_is_preserved_with_the_extra_model_column(self):
+        self.w.execute("ALTER TABLE projection_agents DROP COLUMN model")     # esquema do watch inalterado
+        self.ob.turn(agent="Obs")
+        self.w.execute("ALTER TABLE projection_agents ADD COLUMN model TEXT")  # com a coluna extra, o watch segue igual
+        self.assertEqual(eo.OPENBOT_INTERVAL_S, 0.5)
+        with mock.patch.dict(os.environ, {"HOME": str(self.ob.home)}):
+            gen, rows = eo.read_openbot_snapshot()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(self.ob.run_ob()[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

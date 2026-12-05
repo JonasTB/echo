@@ -281,16 +281,20 @@ def _connect_openbot_ro(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _check_source(conn: sqlite3.Connection, required: Dict[str, Tuple[str, ...]]) -> None:
+    if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+        raise SourceError("fonte fora do modo WAL (esquema incompatível)")
+    for table, columns in required.items():
+        have = {row[1] for row in conn.execute('PRAGMA table_info("%s")' % table)}
+        if not set(columns) <= have:
+            raise SourceError("esquema incompatível")
+
+
 def _query_openbot(conn: sqlite3.Connection, check: Callable[[], None]) -> List[Tuple[str, str, str, str]]:
     """Contagem e projeção na MESMA transação de leitura (mesmo snapshot)."""
     conn.execute("BEGIN")
     try:
-        if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
-            raise SourceError("fonte fora do modo WAL (esquema incompatível)")
-        for table, columns in _REQUIRED.items():
-            have = {row[1] for row in conn.execute('PRAGMA table_info("%s")' % table)}
-            if not set(columns) <= have:
-                raise SourceError("esquema incompatível")
+        _check_source(conn, _REQUIRED)
         check()
         total = conn.execute(Q_COUNT).fetchone()[0]
         if total > MAX_TURNS:
@@ -323,6 +327,11 @@ def read_openbot_snapshot() -> Tuple[Tuple[int, int], List[Tuple[str, str, str, 
     A geração é só a identidade do arquivo principal, tirada da leitura já validada; -wal e -shm
     entram apenas na checagem durante a leitura, nunca na geração.
     """
+    return _read_openbot(_query_openbot)
+
+
+def _read_openbot(query: Callable[[sqlite3.Connection, Callable[[], None]], object]):
+    """Acesso único e validado ao banco (caminho, arquivos, mode=ro, orçamento); devolve (geração, query(...))."""
     deadline = time.monotonic() + BUDGET_S
 
     def check() -> None:
@@ -344,7 +353,7 @@ def read_openbot_snapshot() -> Tuple[Tuple[int, int], List[Tuple[str, str, str, 
         try:
             conn = _connect_openbot_ro(Path.home().joinpath(*OPENBOT_DB, "openbot.db"))
             conn.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 1000)
-            turns = _query_openbot(conn, check)
+            turns = query(conn, check)
         except sqlite3.Error:
             raise SourceUnavailable("leitura ocupada, interrompida ou ilegível") from None
         try:
@@ -358,6 +367,125 @@ def read_openbot_snapshot() -> Tuple[Tuple[int, int], List[Tuple[str, str, str, 
         if conn is not None:
             conn.close()
         os.close(dir_fd)
+
+
+MAX_MEMBERS = 64
+ROSTER_REQUIRED = {
+    "projection_channels": ("channel_id", "channel_json"),
+    "projection_agents": ("agent_id", "agent_json", "model"),
+    "projection_turns": ("turn_id", "thread_id", "provider_session_id", "status"),
+    "projection_threads": ("thread_id", "agent_id", "active_turn_id"),
+    "projection_channel_contexts": ("thread_id", "agent_id", "channel_id"),
+    "projection_provider_sessions": ("id", "thread_id", "provider"),
+}
+Q_ROSTER_BY_ID = "SELECT channel_id FROM projection_channels WHERE channel_id = ? LIMIT 2"
+Q_ROSTER_BY_NAME = ("SELECT channel_id FROM projection_channels "
+                    "WHERE json_valid(channel_json) AND json_extract(channel_json, '$.name') = ? LIMIT 2")
+Q_ROSTER_VALID = "SELECT json_valid(channel_json) FROM projection_channels WHERE channel_id = ?"
+Q_ROSTER_HEAD = ("SELECT json_extract(channel_json, '$.name'), json_type(channel_json, '$.members'), "
+                 "json_array_length(channel_json, '$.members'), json_type(channel_json, '$.leadAgentId'), "
+                 "json_extract(channel_json, '$.leadAgentId') FROM projection_channels WHERE channel_id = ?")
+Q_ROSTER_MEMBERS = ("SELECT m.type, CASE WHEN m.type = 'object' THEN json_type(m.value, '$.agentId') END, "
+                    "CASE WHEN m.type = 'object' THEN json_extract(m.value, '$.agentId') END "
+                    "FROM projection_channels c, json_each(c.channel_json, '$.members') m WHERE c.channel_id = ? LIMIT 65")
+Q_ROSTER_ACTIVE = ("SELECT th.agent_id, t.turn_id, ps.provider FROM projection_turns t "
+                   "JOIN projection_threads th ON th.active_turn_id = t.turn_id AND th.thread_id = t.thread_id "
+                   "JOIN projection_channel_contexts cc ON cc.thread_id = th.thread_id AND cc.agent_id = th.agent_id AND cc.channel_id = ? "
+                   "LEFT JOIN projection_provider_sessions ps ON ps.id = t.provider_session_id AND ps.thread_id = th.thread_id "
+                   "WHERE t.status = 'running' LIMIT 257")
+
+
+def _roster_query(selector: Tuple[str, str]):
+    """Composição declarada do canal (members[].agentId), na mesma transação curta de leitura.
+
+    Devolve (nome do canal, líder consistente ou None, [(agent_id, nome, modelo, provedor efetivo, estado)]).
+    Só escalares mínimos; qualquer dado inválido é SourceError, sem roster parcial.
+    """
+    def run(conn: sqlite3.Connection, check: Callable[[], None]):
+        conn.execute("BEGIN")
+        try:
+            _check_source(conn, ROSTER_REQUIRED)
+            check()
+            kind, value = selector
+            found = conn.execute(Q_ROSTER_BY_ID if kind == "id" else Q_ROSTER_BY_NAME, (value,)).fetchall()
+            if not found:
+                raise SourceError("canal não encontrado")
+            if len(found) > 1:
+                raise SourceError("seleção ambígua: mais de um canal corresponde (use --channel-id)")
+            cid = found[0][0]
+            if conn.execute(Q_ROSTER_VALID, (cid,)).fetchone()[0] != 1:
+                raise SourceError("evidência incoerente: metadados do canal inválidos")
+            name, mtype, mlen, ltype, lead = conn.execute(Q_ROSTER_HEAD, (cid,)).fetchone()
+            if mtype != "array":
+                raise SourceError("evidência incoerente: lista de membros ausente ou inválida")
+            if mlen > MAX_MEMBERS:
+                raise SourceError("mais de %d membros (limite): sem roster parcial" % MAX_MEMBERS)
+            ids: List[str] = []
+            for etype, itype, aid in conn.execute(Q_ROSTER_MEMBERS, (cid,)).fetchall():
+                if etype != "object" or itype != "text" or not aid:
+                    raise SourceError("evidência incoerente: vínculo de membro inválido")
+                ids.append(aid)
+            if len(ids) != mlen or len(set(ids)) != len(ids):
+                raise SourceError("evidência incoerente: membros duplicados ou contagem divergente")
+            check()
+            agents: Dict[str, tuple] = {}
+            if ids:
+                marks = ",".join("?" * len(ids))
+                for aid, aname, model, mt in conn.execute(
+                        "SELECT agent_id, CASE WHEN json_valid(agent_json) THEN json_extract(agent_json, '$.name') END, "
+                        "model, typeof(model) FROM projection_agents WHERE agent_id IN (%s)" % marks, ids):
+                    if aid in agents or mt not in ("text", "null"):
+                        raise SourceError("evidência incoerente: agente duplicado ou modelo inválido")
+                    agents[aid] = (aname, model)
+            if set(agents) != set(ids):
+                raise SourceError("evidência incoerente: membro sem agente correspondente")
+            active = conn.execute(Q_ROSTER_ACTIVE, (cid,)).fetchall()
+            check()
+        finally:
+            conn.execute("ROLLBACK")
+        if len(active) > 256:
+            raise SourceError("evidência incoerente: turnos em excesso")
+        per_turn: Dict[Tuple[str, str], List[tuple]] = {}
+        for aid, tid, provider in active:
+            if aid in agents:
+                per_turn.setdefault((aid, tid), []).append((provider,))
+        working: Dict[str, List[str]] = {}
+        for (aid, _), items in sorted(per_turn.items()):
+            working.setdefault(aid, []).append(_one(items, 0, _provider))
+        members = []
+        for aid in ids:
+            provs = set(working.get(aid, []))
+            effective = next(iter(provs)) if len(provs) == 1 else "UNKNOWN"
+            members.append((aid, _sanitize(agents[aid][0]), _sanitize(agents[aid][1]), effective,
+                            WORKING if aid in working else UNKNOWN))
+        return _sanitize(name), (lead if ltype == "text" and lead in set(ids) else None), members
+    return run
+
+
+def _run_roster(out, selector: Tuple[str, str]) -> int:
+    try:
+        _, (channel, lead, members) = _read_openbot(_roster_query(selector))
+    except PermissionError:
+        print("recusado: caminho do banco do OpenBot sem os controles exigidos (diretórios e arquivos próprios, sem links).",
+              file=sys.stderr)
+        return 3
+    except SourceUnavailable as e:
+        print("INDISPONÍVEL: fonte do OpenBot (%s); isto não é uma composição vazia." % e, file=sys.stderr)
+        return 4
+    except SourceError as e:
+        print("erro: %s." % e, file=sys.stderr)
+        return 5
+    salt = secrets.token_bytes(16)
+    names = [m[1] for m in members]
+    print("canal  %s  membros=%d  lider=%s" % (channel, len(members), "consistente" if lead else "UNKNOWN"), file=out)
+    for aid, name, model, effective, state in members:
+        label = "ag-" + hashlib.sha256(salt + aid.encode()).hexdigest()[:6]
+        dup = " (nome duplicado)" if names.count(name) > 1 else ""
+        print("membro  %s  nome=%s%s  modelo=%s  provedor_configurado=UNKNOWN  provedor_efetivo=%s  estado=%s%s"
+              % (label, name, dup, model, effective, state, "  lider" if aid == lead else ""), file=out)
+    print("-- composição declarada do canal (consulta pontual); estado UNKNOWN = sem turno ativo comprovado, não indica ociosidade",
+          file=out, flush=True)
+    return 0
 
 
 def _run_openbot(out) -> int:
@@ -477,10 +605,23 @@ def main(argv: Optional[List[str]] = None, out=None) -> int:
     source.add_argument("--dir", type=Path, help="diretório de registros <pid>.json (fixtures; explícito)")
     source.add_argument("--live", action="store_true", help="lê ~/.claude/sessions (opt-in; rótulos opacos)")
     source.add_argument("--openbot", action="store_true", help="consulta pontual dos turnos ativos no banco do OpenBot")
+    source.add_argument("--openbot-roster", action="store_true",
+                        help="consulta pontual da composição declarada de um canal do OpenBot (use --channel-id ou --channel-name)")
+    p.add_argument("--channel-id", help="ID estável do canal (com --openbot-roster)")
+    p.add_argument("--channel-name", help="nome do canal como filtro de conveniência; erro se ambíguo (com --openbot-roster)")
     p.add_argument("--watch", action="store_true", help="observa e imprime só as mudanças")
     p.add_argument("--interval", type=float, default=None, help="segundos entre leituras (padrão 2)")
     p.add_argument("--stale-after", type=float, default=None, help="segundos até o estado virar UNKNOWN (padrão 600)")
     args = p.parse_args(argv)
+    if (args.channel_id is not None or args.channel_name is not None) and not args.openbot_roster:
+        p.error("--channel-id e --channel-name só valem com --openbot-roster")
+    if args.openbot_roster:
+        chosen = [(k, v) for k, v in (("id", args.channel_id), ("name", args.channel_name)) if v is not None]
+        if len(chosen) != 1 or not chosen[0][1]:
+            p.error("--openbot-roster exige exatamente um entre --channel-id e --channel-name, não vazio")
+        if args.watch or args.interval is not None or args.stale_after is not None:
+            p.error("--openbot-roster é consulta pontual e não aceita --watch, --interval nem --stale-after")
+        return _run_roster(out, chosen[0])
     if args.openbot:
         if args.stale_after is not None or (args.interval is not None and not args.watch):
             p.error("--openbot não aceita --stale-after; --interval só vale com --watch")
