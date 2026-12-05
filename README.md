@@ -10,13 +10,44 @@ python3 echo_observer.py --dir DIRETORIO            # fixtures sintéticas: retr
 python3 echo_observer.py --dir DIRETORIO --watch    # imprime só as mudanças (Ctrl-C encerra)
 python3 echo_observer.py --live                     # observação real, opt-in (rótulos opacos)
 python3 echo_observer.py --live --watch
+python3 echo_observer.py --openbot                  # consulta pontual: turnos ativos do OpenBot
 python3 -B -m unittest discover -s tests            # testes (fixtures sintéticas; -B evita __pycache__)
 ```
 
-`--live` e `--dir` são mutuamente exclusivos. `--live` lê somente `~/.claude/sessions` (o diretório
+`--live`, `--dir` e `--openbot` são mutuamente exclusivos. `--live` lê somente `~/.claude/sessions` (o diretório
 padrão; `CLAUDE_CONFIG_DIR` não é usado) e exige que `~/.claude` e `~/.claude/sessions` sejam
 diretórios reais do usuário, não links. `--dir` recusa os caminhos reais conhecidos (`~/.claude`,
 `CLAUDE_CONFIG_DIR`) com saída 3.
+
+### `--openbot` (consulta pontual)
+
+Uma única consulta somente leitura ao banco do OpenBot (`~/Library/Application Support/OpenBot/openbot.db`,
+macOS), para todos os provedores, e sai. Mostra, por turno ativo (`status = running`), o provedor da
+sessão vinculada ao turno (nunca o do cadastro do agente), o agente e o canal, sempre como `WORKING`:
+
+```
+openbot  codex  agente=NOME  canal=NOME  WORKING
+-- N turno(s) ativo(s) (consulta pontual; ausência de turno não indica ociosidade)
+```
+
+- Não aceita `--watch`, `--interval` nem `--stale-after`. Sem polling, sem estado, sem persistência.
+- Controles: caminho aberto componente a componente sem seguir links, arquivos (`-wal` e `-shm`
+  inclusive) existentes, regulares e do usuário, e conferidos de novo (dispositivo/inode) depois da
+  leitura; conexão `mode=ro` + `query_only`, sem `immutable`, sem criar arquivos, sem checkpoint;
+  contagem e projeção na mesma transação de leitura; colunas exigidas validadas por `PRAGMA table_info`.
+- Orçamento de 500 ms (espera por bloqueio de 250 ms) é cooperativo: o Echo interrompe a consulta e
+  confere o relógio entre as etapas, mas não há garantia temporal.
+- Saídas: `0` retrato (vazio inclusive: não é ociosidade); `3` caminho recusado (link, dono, controles);
+  `4` `INDISPONÍVEL` (banco ou `-wal`/`-shm` ausentes, ocupado, interrompido ou arquivos que mudaram;
+  com o OpenBot fechado é o resultado esperado); `5` erro explícito (mais de 32 turnos, sem truncar;
+  turno `running` que nenhuma thread aponta; esquema incompatível).
+- Provedor conhecido (`claude`, `codex`, `opencode`, `grok`, `gemini/antigravity`) ou `UNKNOWN`;
+  agente ou canal ausente ou ambíguo é `UNKNOWN`. Nomes sem controles/ANSI, até 100 caracteres.
+  O estado da sessão (`active`, `inactive`, `failed`) não filtra. IDs internos não são impressos.
+- Limite de 32 turnos é restrição inicial do MVP. `WORKING` não distingue processamento, espera ou
+  bloqueio. Cobertura operacional comprovada só para o que foi observado; os testes sintéticos não a provam.
+- O banco é lido por caminho (a API do SQLite não abre por descritor): uma troca entre a checagem e a
+  abertura não é totalmente eliminada. Risco residual aceito pelo Tech Lead.
 
 Limites:
 

@@ -1,6 +1,9 @@
+import hashlib
 import io
 import json
 import os
+import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -308,6 +311,226 @@ class Live(Base):
         finally:
             os.close(fd)
         self.assertEqual([(s.session_id[:8], s.state) for s in sessions], [("aaaaaaaa", eo.WORKING)])
+
+
+# ---------------------------------------------------------------- --openbot (banco SINTÉTICO)
+SCHEMA = """
+CREATE TABLE projection_turns(turn_id TEXT PRIMARY KEY, thread_id TEXT, provider_session_id TEXT, status TEXT);
+CREATE TABLE projection_threads(thread_id TEXT PRIMARY KEY, agent_id TEXT, active_turn_id TEXT);
+CREATE TABLE projection_agents(agent_id TEXT PRIMARY KEY, agent_json TEXT);
+CREATE TABLE projection_channel_contexts(thread_id TEXT UNIQUE, agent_id TEXT, channel_id TEXT);
+CREATE TABLE projection_channels(channel_id TEXT PRIMARY KEY, channel_json TEXT);
+CREATE TABLE projection_provider_sessions(id TEXT PRIMARY KEY, thread_id TEXT, provider TEXT, state TEXT);
+"""
+
+
+class OpenBot(Base):
+    """Banco SINTÉTICO em HOME sintético; o escritor fica aberto para existirem -wal/-shm."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.d / "home"
+        self.dbdir = self.home / "Library" / "Application Support" / "OpenBot"
+        self.dbdir.mkdir(parents=True)
+        self.db = self.dbdir / "openbot.db"
+        self.w = sqlite3.connect(self.db, isolation_level=None)
+        self.w.execute("PRAGMA journal_mode=WAL")
+        self.w.executescript(SCHEMA)
+        self.addCleanup(self.w.close)
+        self.n = 0
+
+    def turn(self, provider="codex", agent="Agente", channel="Canal", status="running", session=True,
+             agent_json=None, link=True, ctx=True, session_thread=None, sstate="active"):
+        """Cria thread+turno (+ agente, canal, contexto, sessão). IDs internos só no banco."""
+        self.n += 1
+        i = self.n
+        t, th, a, c, ps = "turn-%d" % i, "thr-%d" % i, "agent-%d" % i, "chan-%d" % i, "sess-%d" % i
+        w = self.w
+        w.execute("INSERT INTO projection_agents VALUES(?,?)", (a, agent_json or json.dumps({"name": agent, "provider": "claude", "memory": SECRET})))
+        w.execute("INSERT INTO projection_channels VALUES(?,?)", (c, json.dumps({"name": channel, "instructions": SECRET})))
+        w.execute("INSERT INTO projection_threads VALUES(?,?,?)", (th, a, t if link else None))
+        if ctx:
+            w.execute("INSERT INTO projection_channel_contexts VALUES(?,?,?)", (th, a, c))
+        if session:
+            w.execute("INSERT INTO projection_provider_sessions VALUES(?,?,?,?)", (ps, session_thread or th, provider, sstate))
+        w.execute("INSERT INTO projection_turns VALUES(?,?,?,?)", (t, th, ps if session else None, status))
+
+    def run_ob(self, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}), mock.patch.object(sys, "stderr", err):
+            code = eo.main(["--openbot", *extra], out=out)
+        return code, out.getvalue(), err.getvalue()
+
+    def files(self):
+        return sorted((p.name, p.stat().st_size) for p in self.dbdir.iterdir())
+
+    def test_six_provider_cases_use_the_turn_bound_session_and_hide_ids_and_content(self):
+        for prov in ("claude", "Codex", "opencode", "gemini", "grok", "outro-desconhecido"):
+            self.turn(provider=prov, agent="Ag " + prov, channel="Canal")
+        self.turn(provider="antigravity", agent="Ag antigravity")
+        code, out, err = self.run_ob()
+        self.assertEqual(code, 0, err)
+        lines = [l for l in out.splitlines() if l.startswith("openbot")]
+        self.assertEqual(len(lines), 7)
+        self.assertEqual([l.split()[1] for l in lines].count("UNKNOWN"), 1)
+        for expected in ("claude", "codex", "opencode", "gemini/antigravity", "grok"):
+            self.assertTrue(any(" %s " % expected in l for l in lines), expected)
+        self.assertIn("7 turno(s) ativo(s)", out)
+        for forbidden in (SECRET, "turn-", "thr-", "sess-", "chan-", str(self.home)):
+            self.assertNotIn(forbidden, out + err)
+        self.assertEqual([l for l in lines if "claude" in l and "Ag claude" not in l], [])   # provedor do cadastro (decoy) não é usado
+
+    def test_simultaneous_same_names_and_missing_or_conflicting_links_become_unknown(self):
+        self.turn(agent="Igual", channel="Igual")
+        self.turn(agent="Igual", channel="Igual")
+        self.turn(session=False)                                  # sem sessão vinculada
+        self.turn(ctx=False)                                      # sem canal
+        self.turn(session_thread="outra-thread")                  # sessão de outra thread
+        self.turn(sstate="inactive", agent_json="{}")             # agente sem nome
+        self.turn(provider="grok", sstate="failed")
+        code, out, err = self.run_ob()
+        self.assertEqual(code, 0, err)
+        lines = [l for l in out.splitlines() if l.startswith("openbot")]
+        self.assertEqual(len(lines), 7)
+        self.assertEqual(sum(l.split()[1] == "UNKNOWN" for l in lines), 2)    # sem sessão; sessão de outra thread
+        self.assertTrue(any("canal=UNKNOWN" in l for l in lines))
+        self.assertTrue(any("agente=UNKNOWN" in l for l in lines))           # nome ausente
+        self.assertTrue(any(" grok " in l for l in lines))                   # failed/inactive não filtram o provedor
+
+    def test_names_are_sanitized_and_limited_to_100_chars(self):
+        self.turn(agent="A\x1b[31mzul\x07\x1b]0;titulo\x07\nX​", channel="C" * 300)
+        code, out, _ = self.run_ob()
+        line = [l for l in out.splitlines() if l.startswith("openbot")][0]
+        self.assertEqual(code, 0)
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("\x07", out)
+        self.assertNotIn("titulo", out)
+        self.assertIn("agente=Azul X ", line)
+        self.assertIn("canal=" + "C" * 100 + " ", line)
+        self.assertNotIn("C" * 101, line)
+
+    def test_empty_is_not_idle_and_orphan_running_turn_is_an_explicit_error(self):
+        code, out, _ = self.run_ob()
+        self.assertEqual(code, 0)
+        self.assertIn("0 turno(s) ativo(s)", out)
+        self.assertNotIn("IDLE", out)
+        self.turn(status="completed")                             # não conta
+        self.assertEqual(self.run_ob()[0], 0)
+        self.turn(link=False)                                     # running sem thread que o aponte
+        code, out, err = self.run_ob()
+        self.assertEqual((code, out), (5, ""))
+        self.assertIn("incoerente", err)
+
+    def test_limit_32_passes_and_33_fails_without_partial_output(self):
+        for _ in range(32):
+            self.turn()
+        code, out, _ = self.run_ob()
+        self.assertEqual(code, 0)
+        self.assertIn("32 turno(s) ativo(s)", out)
+        self.turn()
+        code, out, err = self.run_ob()
+        self.assertEqual((code, out), (5, ""))
+        self.assertIn("32", err)
+
+    def test_incompatible_schema_is_an_explicit_error_not_an_empty_snapshot(self):
+        self.w.execute("ALTER TABLE projection_turns RENAME COLUMN provider_session_id TO outra")
+        code, out, err = self.run_ob()
+        self.assertEqual((code, out), (5, ""))
+        self.assertIn("esquema", err)
+
+    def test_unavailable_when_db_or_sidecars_missing_and_nothing_is_created(self):
+        self.turn()
+        os.remove(str(self.db) + "-shm")                          # sidecar ausente (o escritor segue aberto)
+        before = self.files()
+        code, out, err = self.run_ob()
+        self.assertEqual((code, out), (4, ""))
+        self.assertIn("INDISPONÍVEL", err)
+        self.assertEqual(self.files(), before)                    # nada criado
+        self.db.unlink()
+        self.assertEqual(self.run_ob()[0:2], (4, ""))
+        self.assertNotIn(str(self.home), self.run_ob()[2])
+
+    def test_read_only_database_and_sidecars_unchanged(self):
+        self.turn()
+        h = hashlib.sha256(self.db.read_bytes()).hexdigest()
+        before = self.files()
+        self.assertEqual(self.run_ob()[0], 0)
+        self.assertEqual((hashlib.sha256(self.db.read_bytes()).hexdigest(), self.files()), (h, before))
+        conn = eo._connect_openbot_ro(self.db)
+        try:
+            with self.assertRaises(sqlite3.Error):
+                conn.execute("INSERT INTO projection_agents VALUES('x','{}')")
+        finally:
+            conn.close()
+
+    def test_symlinks_in_path_are_refused(self):
+        self.turn()
+        moved = self.home / "Library2"
+        (self.home / "Library").rename(moved)
+        os.symlink(moved, self.home / "Library")                  # ancestral é link
+        self.assertEqual(self.run_ob()[0:2], (3, ""))
+        (self.home / "Library").unlink()
+        moved.rename(self.home / "Library")
+        real = self.dbdir / "real.db"
+        self.db.rename(real)
+        os.symlink(real, self.db)                                 # arquivo é link
+        self.assertEqual(self.run_ob()[0:2], (3, ""))
+
+    def test_deadline_busy_and_identity_change_are_unavailable_not_empty(self):
+        self.turn()
+        ticks = iter(x * 0.3 for x in range(1000))
+        with mock.patch.object(eo.time, "monotonic", lambda: next(ticks)):
+            self.assertEqual(self.run_ob()[0:2], (4, ""))         # orçamento estourado
+        with mock.patch.object(eo.sqlite3, "connect", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.run_ob()[0:2], (4, ""))         # ocupado
+        real = eo._identity
+        calls = []
+        def changing(fd, name):
+            calls.append(name)
+            ident = real(fd, name)
+            return ident if len(calls) <= 3 else (ident[0], ident[1] + 1)
+        with mock.patch.object(eo, "_identity", changing):
+            self.assertEqual(self.run_ob()[0:2], (4, ""))         # dispositivo/inode mudou
+        self.assertEqual(self.run_ob()[0], 0)
+
+    def test_sqlite_progress_handler_really_interrupts_a_long_query_as_unavailable(self):
+        self.turn()
+        long_query = ("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 1000000000000) "
+                      "SELECT COUNT(*) FROM c")
+        started = time.monotonic()
+        with mock.patch.object(eo, "Q_COUNT", long_query), mock.patch.object(eo, "BUDGET_S", 0.3):
+            code, out, err = self.run_ob()
+        self.assertEqual((code, out), (4, ""))                    # só o handler do SQLite pode ter parado a consulta
+        self.assertIn("INDISPONÍVEL", err)
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_turn_must_match_the_thread_that_points_to_it(self):
+        self.turn()
+        self.assertEqual(self.run_ob()[0], 0)
+        self.w.execute("UPDATE projection_turns SET thread_id = 'outra-thread' WHERE turn_id = 'turn-1'")
+        code, out, err = self.run_ob()                            # thread aponta o turno, mas o turno é de outra thread
+        self.assertEqual((code, out), (5, ""))
+        self.assertIn("incoerente", err)
+
+    def test_connection_is_closed_when_query_only_fails_at_startup(self):
+        fake = mock.Mock()
+        fake.execute.side_effect = sqlite3.OperationalError("falha")
+        with mock.patch.object(eo.sqlite3, "connect", return_value=fake):
+            with self.assertRaises(sqlite3.Error):
+                eo._connect_openbot_ro(self.db)
+        fake.close.assert_called_once_with()
+
+    def test_openbot_is_exclusive_and_rejects_watch_before_opening_anything(self):
+        shutil.rmtree(self.dbdir)                                 # se abrisse o banco, daria 4
+        for extra in (("--watch",), ("--interval", "1"), ("--stale-after", "9")):
+            with self.assertRaises(SystemExit) as e, mock.patch.object(sys, "stderr", io.StringIO()):
+                with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+                    eo.main(["--openbot", *extra], out=io.StringIO())
+            self.assertEqual(e.exception.code, 2)
+        for other in ("--live", "--dir"):
+            with self.assertRaises(SystemExit) as e, mock.patch.object(sys, "stderr", io.StringIO()):
+                eo.main(["--openbot", other] + ([str(self.d)] if other == "--dir" else []), out=io.StringIO())
+            self.assertEqual(e.exception.code, 2)
 
 
 if __name__ == "__main__":

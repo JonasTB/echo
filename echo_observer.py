@@ -13,8 +13,10 @@ impresso (nem cwd, nem nome de projeto, nem conteúdo bruto).
 
 A atribuição de uma sessão a agente/canal do OpenBot NÃO é comprovada e não é afirmada.
 
-Modos: ``--dir`` (fixtures; recusa os caminhos reais conhecidos) e ``--live`` (opt-in explícito,
-somente ``~/.claude/sessions``). A recusa de caminhos é portão de política, não isolamento.
+Modos: ``--dir`` (fixtures; recusa os caminhos reais conhecidos), ``--live`` (opt-in explícito,
+somente ``~/.claude/sessions``) e ``--openbot`` (consulta pontual, somente leitura, dos turnos
+ativos no banco do OpenBot, todos os provedores). A recusa de caminhos é portão de política,
+não isolamento.
 """
 import argparse
 import hashlib
@@ -22,9 +24,12 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import stat
 import sys
 import time
+import unicodedata
+from urllib.parse import quote
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
@@ -165,8 +170,8 @@ def format_line(session: Session, label: Optional[Callable[[Session], str]] = No
     return "%s  %-14s %-8s idade=%s  (%s)" % (session.provider, (label or _label)(session), session.state, age, ATTRIBUTION)
 
 
-def _open_live_dir() -> int:
-    """Abre ~/.claude/sessions componente a componente e devolve o descritor já validado.
+def _open_chain(names: Tuple[str, ...]) -> int:
+    """Abre ``~/<names...>`` componente a componente e devolve o descritor já validado.
 
     Cada nível é aberto relativo ao anterior, com O_DIRECTORY|O_NOFOLLOW, e o dono é conferido
     no próprio descritor (fstat). Link em qualquer componente, dono diferente ou falta de
@@ -180,7 +185,7 @@ def _open_live_dir() -> int:
     fds: List[int] = []
     try:
         fds.append(os.open(Path.home(), os.O_RDONLY | os.O_DIRECTORY))   # âncora: a própria home
-        for name in (".claude", "sessions"):
+        for name in names:
             try:
                 fds.append(os.open(name, flags, dir_fd=fds[-1]))
             except FileNotFoundError:
@@ -193,6 +198,176 @@ def _open_live_dir() -> int:
     finally:
         for fd in fds:
             os.close(fd)
+
+
+def _open_live_dir() -> int:
+    return _open_chain((".claude", "sessions"))
+
+
+# ---------------------------------------------------------------- --openbot: turnos ativos
+OPENBOT_DB = ("Library", "Application Support", "OpenBot")
+BUDGET_S = 0.5            # orçamento cooperativo (conexão + consultas); não é garantia temporal
+BUSY_S = 0.25
+MAX_TURNS = 32            # limite inicial do MVP, sem truncamento
+MAX_NAME = 100
+_REQUIRED = {
+    "projection_turns": ("turn_id", "thread_id", "provider_session_id", "status"),
+    "projection_threads": ("thread_id", "agent_id", "active_turn_id"),
+    "projection_agents": ("agent_id", "agent_json"),
+    "projection_channel_contexts": ("thread_id", "agent_id", "channel_id"),
+    "projection_channels": ("channel_id", "channel_json"),
+    "projection_provider_sessions": ("id", "thread_id", "provider"),
+}
+_PROVIDERS = {"claude": "claude", "codex": "codex", "opencode": "opencode", "grok": "grok",
+              "gemini": "gemini/antigravity", "antigravity": "gemini/antigravity"}
+_OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+Q_COUNT = "SELECT COUNT(DISTINCT turn_id) FROM projection_turns WHERE status = 'running'"
+Q_ORPHAN = ("SELECT COUNT(DISTINCT t.turn_id) FROM projection_turns t WHERE t.status = 'running' "
+            "AND NOT EXISTS (SELECT 1 FROM projection_threads th WHERE th.active_turn_id = t.turn_id AND th.thread_id = t.thread_id)")
+Q_TURNS = ("SELECT t.turn_id, ps.provider, json_extract(a.agent_json, '$.name'), json_extract(c.channel_json, '$.name') "
+           "FROM projection_turns t "
+           "JOIN projection_threads th ON th.active_turn_id = t.turn_id AND th.thread_id = t.thread_id "
+           "LEFT JOIN projection_agents a ON a.agent_id = th.agent_id "
+           "LEFT JOIN projection_channel_contexts cc ON cc.thread_id = th.thread_id AND cc.agent_id = th.agent_id "
+           "LEFT JOIN projection_channels c ON c.channel_id = cc.channel_id "
+           "LEFT JOIN projection_provider_sessions ps ON ps.id = t.provider_session_id AND ps.thread_id = th.thread_id "
+           "WHERE t.status = 'running' ORDER BY t.turn_id LIMIT 257")
+
+
+class SourceUnavailable(Exception):
+    """Fonte ausente, ocupada ou interrompida: nunca equivale a retrato vazio."""
+
+
+class SourceError(Exception):
+    """Evidência incoerente, esquema incompatível ou limite excedido: erro explícito."""
+
+
+def _sanitize(value: object) -> str:
+    if not isinstance(value, str):
+        return "UNKNOWN"
+    text = _CSI.sub("", _OSC.sub("", value))
+    text = "".join(" " if ch in "\t\n\r\v\f" else ch for ch in text)
+    text = "".join(ch for ch in text if not unicodedata.category(ch).startswith("C"))
+    return " ".join(text.split())[:MAX_NAME].strip() or "UNKNOWN"
+
+
+def _one(items: List[tuple], index: int, normalize: Callable[[object], str]) -> str:
+    """Valor único do campo entre os vínculos do turno; ausente ou ambíguo => UNKNOWN."""
+    values = {row[index] for row in items if row[index] is not None}
+    return normalize(next(iter(values))) if len(values) == 1 else "UNKNOWN"
+
+
+def _provider(value: object) -> str:
+    return _PROVIDERS.get(value.strip().lower(), "UNKNOWN") if isinstance(value, str) else "UNKNOWN"
+
+
+def _identity(dir_fd: int, name: str) -> Tuple[int, int]:
+    """(dispositivo, inode) de um arquivo regular, do usuário e sem link, relativo ao diretório validado."""
+    info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+        raise PermissionError("arquivo não é regular do usuário")
+    return (info.st_dev, info.st_ino)
+
+
+def _connect_openbot_ro(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect("file:%s?mode=ro" % quote(str(path)), uri=True, timeout=BUSY_S, isolation_level=None)
+    try:
+        conn.execute("PRAGMA query_only = ON")
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _query_openbot(conn: sqlite3.Connection, check: Callable[[], None]) -> List[Tuple[str, str, str]]:
+    """Contagem e projeção na MESMA transação de leitura (mesmo snapshot)."""
+    conn.execute("BEGIN")
+    try:
+        if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+            raise SourceError("fonte fora do modo WAL (esquema incompatível)")
+        for table, columns in _REQUIRED.items():
+            have = {row[1] for row in conn.execute('PRAGMA table_info("%s")' % table)}
+            if not set(columns) <= have:
+                raise SourceError("esquema incompatível")
+        check()
+        total = conn.execute(Q_COUNT).fetchone()[0]
+        if total > MAX_TURNS:
+            raise SourceError("mais de %d turnos ativos (limite do MVP): sem retrato parcial" % MAX_TURNS)
+        if conn.execute(Q_ORPHAN).fetchone()[0]:
+            raise SourceError("evidência incoerente: turno em execução sem thread que o aponte")
+        rows = conn.execute(Q_TURNS).fetchall()
+        check()
+    finally:
+        conn.execute("ROLLBACK")
+    if len(rows) > 256:
+        raise SourceError("evidência incoerente: vínculos em excesso")
+    grouped: Dict[str, List[tuple]] = {}
+    for row in rows:
+        grouped.setdefault(row[0], []).append(row[1:])
+    if len(grouped) != total:
+        raise SourceError("evidência incoerente: contagem e projeção divergem")
+    return sorted((_one(items, 0, _provider), _one(items, 1, _sanitize), _one(items, 2, _sanitize))
+                  for items in grouped.values())
+
+
+def read_openbot_turns() -> List[Tuple[str, str, str]]:
+    """Consulta pontual (provedor do turno, agente, canal) dos turnos running, ou levanta Source*/PermissionError."""
+    deadline = time.monotonic() + BUDGET_S
+
+    def check() -> None:
+        if time.monotonic() > deadline:
+            raise SourceUnavailable("orçamento de tempo esgotado")
+
+    try:
+        dir_fd = _open_chain(OPENBOT_DB)
+    except FileNotFoundError:
+        raise SourceUnavailable("banco ausente") from None
+    conn = None
+    try:
+        names = ("openbot.db", "openbot.db-wal", "openbot.db-shm")
+        try:
+            before = [_identity(dir_fd, n) for n in names]
+        except FileNotFoundError:
+            raise SourceUnavailable("banco ou arquivos auxiliares do WAL ausentes") from None
+        check()
+        try:
+            conn = _connect_openbot_ro(Path.home().joinpath(*OPENBOT_DB, "openbot.db"))
+            conn.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 1000)
+            turns = _query_openbot(conn, check)
+        except sqlite3.Error:
+            raise SourceUnavailable("leitura ocupada, interrompida ou ilegível") from None
+        try:
+            after = [_identity(dir_fd, n) for n in names]
+        except FileNotFoundError:
+            raise SourceUnavailable("arquivos mudaram durante a leitura") from None
+        if after != before:
+            raise SourceUnavailable("arquivos mudaram durante a leitura")
+        return turns
+    finally:
+        if conn is not None:
+            conn.close()
+        os.close(dir_fd)
+
+
+def _run_openbot(out) -> int:
+    try:
+        turns = read_openbot_turns()
+    except PermissionError:
+        print("recusado: caminho do banco do OpenBot sem os controles exigidos (diretórios e arquivos próprios, sem links).",
+              file=sys.stderr)
+        return 3
+    except SourceUnavailable as e:
+        print("INDISPONÍVEL: fonte do OpenBot (%s); isto não é um retrato vazio." % e, file=sys.stderr)
+        return 4
+    except SourceError as e:
+        print("erro: %s." % e, file=sys.stderr)
+        return 5
+    for provider, agent, channel in turns:
+        print("openbot  %s  agente=%s  canal=%s  WORKING" % (provider, agent, channel), file=out)
+    print("-- %d turno(s) ativo(s) (consulta pontual; ausência de turno não indica ociosidade)" % len(turns),
+          file=out, flush=True)
+    return 0
 
 
 def _real_roots() -> List[Path]:
@@ -219,10 +394,17 @@ def main(argv: Optional[List[str]] = None, out=None) -> int:
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument("--dir", type=Path, help="diretório de registros <pid>.json (fixtures; explícito)")
     source.add_argument("--live", action="store_true", help="lê ~/.claude/sessions (opt-in; rótulos opacos)")
+    source.add_argument("--openbot", action="store_true", help="consulta pontual dos turnos ativos no banco do OpenBot")
     p.add_argument("--watch", action="store_true", help="observa e imprime só as mudanças")
-    p.add_argument("--interval", type=float, default=2.0, help="segundos entre leituras (padrão 2)")
-    p.add_argument("--stale-after", type=float, default=STALE_AFTER_S, help="segundos até o estado virar UNKNOWN")
+    p.add_argument("--interval", type=float, default=None, help="segundos entre leituras (padrão 2)")
+    p.add_argument("--stale-after", type=float, default=None, help="segundos até o estado virar UNKNOWN (padrão 600)")
     args = p.parse_args(argv)
+    if args.openbot:
+        if args.watch or args.interval is not None or args.stale_after is not None:
+            p.error("--openbot é consulta pontual e não aceita --watch, --interval nem --stale-after")
+        return _run_openbot(out)
+    args.interval = 2.0 if args.interval is None else args.interval
+    args.stale_after = STALE_AFTER_S if args.stale_after is None else args.stale_after
     if args.interval < 0.2 or args.stale_after <= 0:
         print("erro: parâmetros inválidos", file=sys.stderr)
         return 2
