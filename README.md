@@ -11,6 +11,7 @@ python3 echo_observer.py --dir DIRETORIO --watch    # imprime só as mudanças (
 python3 echo_observer.py --live                     # observação real, opt-in (rótulos opacos)
 python3 echo_observer.py --live --watch
 python3 echo_observer.py --openbot                  # consulta pontual: turnos ativos do OpenBot
+python3 echo_observer.py --openbot --watch          # leituras repetidas (padrão 0,5 s); imprime base e depois só diferenças
 python3 -B -m unittest discover -s tests            # testes (fixtures sintéticas; -B evita __pycache__)
 ```
 
@@ -46,6 +47,18 @@ openbot  codex  agente=NOME  canal=NOME  WORKING
   O estado da sessão (`active`, `inactive`, `failed`) não filtra. IDs internos não são impressos.
 - Limite de 32 turnos é restrição inicial do MVP. `WORKING` não distingue processamento, espera ou
   bloqueio. Cobertura operacional comprovada só para o que foi observado; os testes sintéticos não a provam.
+- `--openbot --watch [--interval S]` (S finito, `>= 0,5`; `--live`/`--dir` seguem com piso 0,2 s e padrão
+  2 s; `--stale-after` continua recusado): repete a mesma consulta, uma por vez e com novo acesso validado a
+  cada ciclo, e espera o intervalo depois de fechar a leitura. Primeiro retrato válido é a base (zero
+  turnos inclusive). Entre retratos válidos da mesma geração (`st_dev`,`st_ino` só de `openbot.db`) imprime
+  `+` entrada, `-` saída do retrato (não é conclusão) e `~` mudança de provedor/agente/canal; retrato igual
+  é silencioso. Turnos são distinguidos por geração + `turn_id`, mostrados só como rótulos opacos da execução
+  (`t1`, `t2`...). Falha transitória (INDISPONÍVEL): um aviso, último retrato retido, sem saídas, recuo até
+  5 s, um aviso na recuperação; mapa/geração iguais não reimprimem; mapa diferente após lacuna, ou geração
+  nova, imprime nova base sem delta retroativo (o que ocorreu na lacuna não é reconstruído). Erro de
+  evidência encerra com 5, caminho inseguro com 3, Ctrl-C com 0. Estado só em memória (até 32 turnos).
+  Diferenças são entre amostras: atividade inteira entre duas leituras, reinício sem troca do arquivo e
+  reutilização de inode não são detectados. O provedor é o do turno, não o do modelo.
 - O banco é lido por caminho (a API do SQLite não abre por descritor): uma troca entre a checagem e a
   abertura não é totalmente eliminada. Risco residual aceito pelo Tech Lead.
 

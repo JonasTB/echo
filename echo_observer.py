@@ -21,6 +21,7 @@ não isolamento.
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -280,7 +281,7 @@ def _connect_openbot_ro(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def _query_openbot(conn: sqlite3.Connection, check: Callable[[], None]) -> List[Tuple[str, str, str]]:
+def _query_openbot(conn: sqlite3.Connection, check: Callable[[], None]) -> List[Tuple[str, str, str, str]]:
     """Contagem e projeção na MESMA transação de leitura (mesmo snapshot)."""
     conn.execute("BEGIN")
     try:
@@ -307,12 +308,21 @@ def _query_openbot(conn: sqlite3.Connection, check: Callable[[], None]) -> List[
         grouped.setdefault(row[0], []).append(row[1:])
     if len(grouped) != total:
         raise SourceError("evidência incoerente: contagem e projeção divergem")
-    return sorted((_one(items, 0, _provider), _one(items, 1, _sanitize), _one(items, 2, _sanitize))
-                  for items in grouped.values())
+    return [(tid, _one(items, 0, _provider), _one(items, 1, _sanitize), _one(items, 2, _sanitize))
+            for tid, items in sorted(grouped.items())]
 
 
 def read_openbot_turns() -> List[Tuple[str, str, str]]:
     """Consulta pontual (provedor do turno, agente, canal) dos turnos running, ou levanta Source*/PermissionError."""
+    return sorted((p, a, c) for _, p, a, c in read_openbot_snapshot()[1])
+
+
+def read_openbot_snapshot() -> Tuple[Tuple[int, int], List[Tuple[str, str, str, str]]]:
+    """Uma leitura: ((st_dev, st_ino) de openbot.db, [(turn_id, provedor, agente, canal)]).
+
+    A geração é só a identidade do arquivo principal, tirada da leitura já validada; -wal e -shm
+    entram apenas na checagem durante a leitura, nunca na geração.
+    """
     deadline = time.monotonic() + BUDGET_S
 
     def check() -> None:
@@ -343,7 +353,7 @@ def read_openbot_turns() -> List[Tuple[str, str, str]]:
             raise SourceUnavailable("arquivos mudaram durante a leitura") from None
         if after != before:
             raise SourceUnavailable("arquivos mudaram durante a leitura")
-        return turns
+        return before[0], turns
     finally:
         if conn is not None:
             conn.close()
@@ -368,6 +378,78 @@ def _run_openbot(out) -> int:
     print("-- %d turno(s) ativo(s) (consulta pontual; ausência de turno não indica ociosidade)" % len(turns),
           file=out, flush=True)
     return 0
+
+
+OPENBOT_MIN_INTERVAL_S = 0.5     # piso só do watch do OpenBot (--live/--dir seguem com 0,2 s)
+OPENBOT_INTERVAL_S = 0.5         # padrão do watch do OpenBot: menor intervalo que passou na fixture sintética (0,5/1/2 s)
+BACKOFF_MAX_S = 5.0
+
+
+def _watch_openbot(out, interval: float) -> int:
+    """Leituras pontuais repetidas, uma por vez; imprime a base e depois só diferenças.
+
+    Estado só em memória (até 32 turnos). Falha transitória: avisa uma vez, retém o último mapa
+    e não imprime saídas. Após lacuna ou geração nova, mapa diferente vira nova base, sem delta
+    retroativo. Saída do retrato não é conclusão; retrato vazio não é IDLE.
+    """
+    last_gen: Optional[Tuple[int, int]] = None
+    last: Optional[Dict[Tuple[Tuple[int, int], str], Tuple[str, str, str]]] = None
+    labels: Dict[Tuple[Tuple[int, int], str], str] = {}
+    counter = 0
+    fails = 0
+    gap = False
+
+    def show(key, fields, prefix="") -> str:
+        return "%sopenbot  %s  %s  agente=%s  canal=%s  WORKING" % (prefix, labels[key], fields[0], fields[1], fields[2])
+
+    try:
+        while True:
+            try:
+                gen, rows = read_openbot_snapshot()
+            except PermissionError:
+                print("recusado: caminho do banco do OpenBot sem os controles exigidos (diretórios e arquivos próprios, sem links).",
+                      file=sys.stderr)
+                return 3
+            except SourceError as e:
+                print("erro: %s." % e, file=sys.stderr)
+                return 5
+            except SourceUnavailable as e:
+                fails += 1
+                if not gap:
+                    gap = True
+                    print("INDISPONÍVEL: fonte do OpenBot (%s); último retrato retido, sem inferir saídas." % e, file=sys.stderr)
+                time.sleep(max(interval, min(BACKOFF_MAX_S, interval * 2 ** fails)))
+                continue
+            current = {(gen, tid): (p, a, c) for tid, p, a, c in rows}
+            for key in sorted(current):
+                if key not in labels:
+                    counter += 1
+                    labels[key] = "t%d" % counter
+            if gap:
+                print("fonte do OpenBot recuperada; o que ocorreu durante a lacuna não é reconstruído.", file=sys.stderr)
+            if last is None or gen != last_gen or (gap and current != last):
+                for key in sorted(current, key=lambda k: labels[k]):
+                    print(show(key, current[key]), file=out)
+                print("-- %s: %d turno(s) ativo(s) (retrato; ausência de turno não indica ociosidade)"
+                      % ("base inicial" if last is None else "nova base, sem delta retroativo", len(current)), file=out)
+            elif current != last:
+                for key in sorted(set(last) | set(current), key=lambda k: labels[k]):
+                    before, after = last.get(key), current.get(key)
+                    if before is None:
+                        print(show(key, after, "+ "), file=out)
+                    elif after is None:
+                        print("- openbot  %s  saiu do retrato (não indica conclusão)" % labels[key], file=out)
+                    elif before != after:
+                        names = ("provedor", "agente", "canal")
+                        changes = "; ".join("%s %s -> %s" % (n, b, a) for n, b, a in zip(names, before, after) if b != a)
+                        print("~ openbot  %s  %s" % (labels[key], changes), file=out)
+            out.flush()
+            for key in [k for k in labels if k not in current]:
+                del labels[key]
+            last_gen, last, gap, fails = gen, current, False, 0
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        return 0
 
 
 def _real_roots() -> List[Path]:
@@ -400,9 +482,14 @@ def main(argv: Optional[List[str]] = None, out=None) -> int:
     p.add_argument("--stale-after", type=float, default=None, help="segundos até o estado virar UNKNOWN (padrão 600)")
     args = p.parse_args(argv)
     if args.openbot:
-        if args.watch or args.interval is not None or args.stale_after is not None:
-            p.error("--openbot é consulta pontual e não aceita --watch, --interval nem --stale-after")
-        return _run_openbot(out)
+        if args.stale_after is not None or (args.interval is not None and not args.watch):
+            p.error("--openbot não aceita --stale-after; --interval só vale com --watch")
+        if not args.watch:
+            return _run_openbot(out)
+        interval = OPENBOT_INTERVAL_S if args.interval is None else args.interval
+        if not math.isfinite(interval) or interval < OPENBOT_MIN_INTERVAL_S:
+            p.error("--interval do --openbot --watch deve ser finito e >= %s s" % OPENBOT_MIN_INTERVAL_S)
+        return _watch_openbot(out, interval)
     args.interval = 2.0 if args.interval is None else args.interval
     args.stale_after = STALE_AFTER_S if args.stale_after is None else args.stale_after
     if args.interval < 0.2 or args.stale_after <= 0:

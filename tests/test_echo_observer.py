@@ -520,9 +520,9 @@ class OpenBot(Base):
                 eo._connect_openbot_ro(self.db)
         fake.close.assert_called_once_with()
 
-    def test_openbot_is_exclusive_and_rejects_watch_before_opening_anything(self):
+    def test_openbot_is_exclusive_and_rejects_interval_without_watch_and_stale_after_before_opening_anything(self):
         shutil.rmtree(self.dbdir)                                 # se abrisse o banco, daria 4
-        for extra in (("--watch",), ("--interval", "1"), ("--stale-after", "9")):
+        for extra in (("--interval", "1"), ("--stale-after", "9"), ("--watch", "--stale-after", "9")):
             with self.assertRaises(SystemExit) as e, mock.patch.object(sys, "stderr", io.StringIO()):
                 with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
                     eo.main(["--openbot", *extra], out=io.StringIO())
@@ -531,6 +531,160 @@ class OpenBot(Base):
             with self.assertRaises(SystemExit) as e, mock.patch.object(sys, "stderr", io.StringIO()):
                 eo.main(["--openbot", other] + ([str(self.d)] if other == "--dir" else []), out=io.StringIO())
             self.assertEqual(e.exception.code, 2)
+
+
+# ---------------------------------------------------------------- --openbot --watch
+G1, G2 = (1, 100), (1, 200)
+
+
+def row(turn, provider="codex", agent="Ag", channel="Canal"):
+    return (turn, provider, agent, channel)
+
+
+class OpenBotWatch(unittest.TestCase):
+    """Laço do watch com leituras roteirizadas; o fim do roteiro vira Ctrl-C."""
+
+    def watch(self, script, interval=1.0):
+        script = list(script)
+        state = {"reading": False}
+        delays = []
+
+        def fake_read():
+            state["reading"] = True
+            try:
+                if not script:
+                    raise KeyboardInterrupt
+                item = script.pop(0)
+                if isinstance(item, BaseException):
+                    raise item
+                return item
+            finally:
+                state["reading"] = False
+
+        def fake_sleep(delay):
+            self.assertFalse(state["reading"])               # intervalo só depois de fechar a leitura
+            delays.append(delay)
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(eo, "read_openbot_snapshot", fake_read), mock.patch.object(eo.time, "sleep", fake_sleep), \
+                mock.patch.object(sys, "stderr", err):
+            code = eo._watch_openbot(out, interval)
+        return code, out.getvalue(), err.getvalue(), delays
+
+    def test_initial_base_includes_valid_zero_and_equal_snapshots_are_silent(self):
+        code, out, err, _ = self.watch([(G1, []), (G1, []), (G1, [])])
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count("0 turno(s)"), 1)
+        self.assertNotIn("IDLE", out + err)
+        code, out, _, _ = self.watch([(G1, [row("t-a")]), (G1, [row("t-a")]), (G1, [row("t-a")])])
+        self.assertEqual(len([l for l in out.splitlines() if l.startswith("openbot")]), 1)
+        self.assertEqual([l for l in out.splitlines() if l[:2] in ("+ ", "- ", "~ ")], [])
+
+    def test_delta_between_consecutive_valid_snapshots_entry_exit_and_field_change(self):
+        script = [(G1, [row("t-a"), row("t-b")]),
+                  (G1, [row("t-a"), row("t-b"), row("t-c", "grok")]),
+                  (G1, [row("t-a", "UNKNOWN"), row("t-c", "grok")])]
+        _, out, _, _ = self.watch(script)
+        lines = out.splitlines()
+        self.assertEqual(len([l for l in lines if l.startswith("+ ")]), 1)
+        self.assertIn(" grok ", [l for l in lines if l.startswith("+ ")][0])
+        self.assertEqual(len([l for l in lines if l.startswith("- ")]), 1)
+        self.assertIn("não indica conclusão", [l for l in lines if l.startswith("- ")][0])
+        self.assertEqual(len([l for l in lines if l.startswith("~ ")]), 1)
+        self.assertIn("codex -> UNKNOWN", [l for l in lines if l.startswith("~ ")][0])
+
+    def test_distinct_turns_with_equal_fields_have_distinct_keys_and_labels(self):
+        script = [(G1, [row("t-a"), row("t-b")]), (G1, [row("t-b")])]
+        _, out, _, _ = self.watch(script)
+        base = [l for l in out.splitlines() if l.startswith("openbot")]
+        self.assertEqual(len(base), 2)
+        self.assertNotEqual(base[0].split()[1], base[1].split()[1])
+        exits = [l for l in out.splitlines() if l.startswith("- ")]
+        self.assertEqual(len(exits), 1)                          # só um dos dois saiu
+        self.assertEqual(exits[0].split()[2], base[0].split()[1])
+        self.assertNotIn("t-a", out)
+        self.assertNotIn("t-b", out)
+
+    def test_labels_are_opaque_and_hide_native_ids_and_generation(self):
+        _, out, err, _ = self.watch([((7, 4242), [row("turn-segredo")])])
+        for forbidden in ("turn-segredo", "4242", "(7"):
+            self.assertNotIn(forbidden, out + err)
+
+    def test_new_generation_emits_a_new_base_without_retroactive_delta(self):
+        _, out, _, _ = self.watch([(G1, [row("t-a")]), (G2, [row("t-a"), row("t-b")])])
+        self.assertEqual([l for l in out.splitlines() if l[:2] in ("+ ", "- ", "~ ")], [])
+        self.assertEqual(len([l for l in out.splitlines() if l.startswith("openbot")]), 3)
+        self.assertEqual(out.count("-- "), 2)
+
+    def test_transient_failure_warns_once_keeps_last_map_and_backs_off_up_to_5s(self):
+        down = eo.SourceUnavailable("ocupado")
+        script = [(G1, [row("t-a")]), down, down, down, down, (G1, [row("t-a")]), (G1, [row("t-a")])]
+        code, out, err, delays = self.watch(script, interval=1.0)
+        self.assertEqual(code, 0)
+        self.assertEqual(err.count("INDISPONÍVEL"), 1)           # aviso uma vez na transição
+        self.assertEqual(err.count("recuperada"), 1)             # recuperação uma vez
+        self.assertEqual(len([l for l in out.splitlines() if l.startswith("openbot")]), 1)   # mapa igual: sem reimprimir
+        self.assertEqual([l for l in out.splitlines() if l[:2] in ("+ ", "- ", "~ ")], [])               # nada atribuído à lacuna
+        self.assertEqual(delays[:7], [1.0, 2.0, 4.0, 5.0, 5.0, 1.0, 1.0])
+        self.assertLessEqual(max(delays), 5.0)
+
+    def test_different_map_after_gap_emits_base_without_deltas(self):
+        down = eo.SourceUnavailable("ocupado")
+        _, out, err, _ = self.watch([(G1, [row("t-a")]), down, (G1, [row("t-b")])])
+        self.assertEqual([l for l in out.splitlines() if l[:2] in ("+ ", "- ", "~ ")], [])
+        self.assertEqual(len([l for l in out.splitlines() if l.startswith("openbot")]), 2)
+        self.assertEqual(out.count("-- "), 2)
+        _, out, _, _ = self.watch([(G1, [row("t-a")]), down, (G2, [row("t-a")])])      # geração nova após lacuna
+        self.assertEqual(len([l for l in out.splitlines() if l.startswith("openbot")]), 2)
+
+    def test_source_error_exits_5_unsafe_path_exits_3_and_ctrl_c_exits_0(self):
+        code, out, err, _ = self.watch([(G1, [row("t-a")]), eo.SourceError("mais de 32")])
+        self.assertEqual(code, 5)
+        self.assertIn("erro:", err)
+        self.assertEqual(self.watch([PermissionError("x")])[0], 3)
+        self.assertEqual(self.watch([])[0], 0)
+
+    def test_real_database_flow_detects_entry_closes_each_read_and_ctrl_c_is_clean(self):
+        helper = OpenBot("test_read_only_database_and_sidecars_unchanged")
+        helper.setUp()
+        try:
+            helper.turn(agent="Primeiro")
+
+            def interrupt():
+                raise KeyboardInterrupt
+            steps = iter([lambda: helper.turn(agent="Segundo"), interrupt])
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, {"HOME": str(helper.home)}), \
+                    mock.patch.object(eo.time, "sleep", lambda d: next(steps)()):
+                code = eo.main(["--openbot", "--watch", "--interval", "0.5"], out=out)
+            self.assertEqual(code, 0)
+            self.assertEqual(len([l for l in out.getvalue().splitlines() if l.startswith("openbot")]), 1)
+            self.assertEqual(len([l for l in out.getvalue().splitlines() if l.startswith("+ ")]), 1)
+            with mock.patch.dict(os.environ, {"HOME": str(helper.home)}):
+                gen, rows = eo.read_openbot_snapshot()
+            info = os.stat(helper.db)
+            self.assertEqual(gen, (info.st_dev, info.st_ino))   # geração = só (dev, ino) do principal
+            self.assertEqual(len(rows), 2)
+        finally:
+            helper.doCleanups()
+
+    def test_interval_is_finite_and_at_least_half_second_only_for_openbot_watch(self):
+        for bad in ("0.4", "nan", "inf", "-1"):
+            with self.assertRaises(SystemExit) as e, mock.patch.object(sys, "stderr", io.StringIO()):
+                eo.main(["--openbot", "--watch", "--interval", bad], out=io.StringIO())
+            self.assertEqual(e.exception.code, 2, bad)
+        with mock.patch.object(eo, "_watch_openbot", return_value=0) as w:
+            self.assertEqual(eo.main(["--openbot", "--watch", "--interval", "0.5"], out=io.StringIO()), 0)
+            self.assertEqual(w.call_args[0][1], 0.5)
+            eo.main(["--openbot", "--watch"], out=io.StringIO())
+            self.assertEqual(w.call_args[0][1], eo.OPENBOT_INTERVAL_S)
+        self.assertGreaterEqual(eo.OPENBOT_INTERVAL_S, 0.5)
+        with tempfile.TemporaryDirectory() as tmp:               # --dir mantém piso 0,2 s e padrão 2 s
+            with mock.patch.object(eo, "_run", return_value=0) as r:
+                self.assertEqual(eo.main(["--dir", tmp, "--watch", "--interval", "0.2"], out=io.StringIO()), 0)
+                self.assertEqual(r.call_args[0][0].interval, 0.2)
+                eo.main(["--dir", tmp], out=io.StringIO())
+                self.assertEqual(r.call_args[0][0].interval, 2.0)
 
 
 if __name__ == "__main__":
