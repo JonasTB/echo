@@ -95,4 +95,40 @@ Limites:
   `UNKNOWN`, nunca `IDLE`. PID vivo confirma presença, não atividade. A idade exibida é a do
   registro, não latência de detecção. Latência não medida.
 
+## Demo Mission Control (`echo_demo.py`)
+
+```
+python3 echo_demo.py --preview quadro.png [--unavailable]     # fixture sintética: sem USB, sem SQLite
+python3 echo_demo.py --usb --channel-id ID --ombro-dir PASTA --screen-released [--interval 1.0] [--flip]
+```
+
+Quadro Mission Control 1280x720 (canal, líder em destaque, membros, homônimos marcados `nome · homônimo i/n`,
+`WORKING`/`UNKNOWN`), girado no computador para os 720x1280 do painel (`ROTATE_270`; `--flip` usa `ROTATE_90`),
+como no Ombro. Só é enviado quando muda. Fonte indisponível, banco trocado ou Echo encerrando geram um quadro
+de aviso (estados ocultados, nunca `IDLE`): o último quadro nunca fica parecendo atual.
+
+`--usb` (modo físico, **exige liberação humana da tela no Ombro**; `--screen-released` só declara isso, não prova):
+1. carrega do Ombro apenas `tur_usb.py`, `usb_direto.py` e `logging_config.py`, de `--ombro-dir`, com SHA-256
+   pinado para a referência `f48d6a44…` (os bytes conferidos são os executados; sem `sys.path`, sem cópia, sem
+   alterar o Ombro) e usa só `procurar`, `problema_nos_descritores`, `TransporteUsb` e `TelaTurUsb`; sem
+   `GerenteDeTelas`, tela legada/3,5", brilho, reinício ou firmware;
+2. lê a composição **uma vez** (`_read_openbot` + `_roster_query`, mesmos controles do `--openbot-roster`);
+3. exige exatamente um 1cbe:0050 com descritores válidos (zero ou vários: recusa; ocupado: recusa, sem
+   derrubar processos) e só então assume a interface;
+4. a cada ciclo uma leitura curta de atividade (`Q_ROSTER_ACTIVE`, só o canal e os membros carregados, por
+   identidade interna; sem reler a composição, sem tabelas ou colunas novas, sem tocar no watch de 500 ms);
+5. Ctrl-C (saída 0) ou falha libera a interface depois de um quadro "ECHO ENCERRADO". Desconexão (saída 7) não
+   reconecta sozinha: reconectar e reiniciar manualmente. Saídas: 3 caminho inseguro, 4 fonte indisponível no início,
+   5 erro de dados, 6 recusa/USB ocupada ou ausente.
+
+Cadência: **proposta inicial de 1 s** (`--interval`, finito e `>= 0,5`; recuo até 5 s com a fonte
+indisponível), a validar e aprovar antes do uso real. A composição não é relida: membro que entra ou sai só
+aparece ao reiniciar. O ID do canal é entrada explícita e nunca é impresso nem desenhado.
+
+Dependências do modo físico (instalar à parte; não há instalação feita por este repositório): Pillow, PyUSB 1.3.1,
+PyCryptodome 3.24.1 e libusb (Homebrew ou `libusb-package` 1.0.30.1, que traz só `importlib_resources`). Pillow,
+PyUSB e PyCryptodome não têm dependências próprias; NÃO são necessários numpy, psutil, pyserial nem Mascotinhos
+(os hashes dos wheels coincidem com `app/backend/requirements.lock` do Ombro). A prévia precisa só do Pillow. Os
+acentos usam Arial/Helvetica do macOS; sem elas, o texto cai para ASCII. Testes: `python3 -B -m unittest discover -s tests`.
+
 Avisos de terceiros em `THIRD_PARTY_NOTICES.md`.

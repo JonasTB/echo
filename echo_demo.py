@@ -1,0 +1,365 @@
+"""Echo: demonstração terminal do Mission Control (prévia PNG e tela USB TURZX 5,2").
+
+Dois modos, exclusivos:
+  --preview ARQ.png   desenha um quadro de FIXTURE sintética (sem USB, sem SQLite) e grava o PNG.
+  --usb               composição lida uma vez do OpenBot e atividade periódica de um canal, enviada à tela.
+
+A tela USB usa o driver do Ombro (MIT, ver THIRD_PARTY_NOTICES.md) carregado por caminho explícito, sem copiar nem alterar
+o repositório dele: os três arquivos usados (tur_usb, usb_direto, logging_config) têm SHA-256 pinado, são lidos uma vez,
+conferidos e executados a partir desses mesmos bytes. Só se usa procurar, problema_nos_descritores, TransporteUsb e
+TelaTurUsb; nada de GerenteDeTelas, tela legada, brilho, reinício ou firmware.
+
+O quadro é desenhado em paisagem 1280x720 e girado no computador para 720x1280, como no Ombro. Quadro só quando muda.
+Indisponibilidade nunca vira IDLE nem deixa o quadro antigo parecer atual. IDs nativos nunca são impressos nem desenhados.
+"""
+import argparse
+import hashlib
+import math
+import sys
+import time
+import types
+import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
+
+import echo_observer as eo
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:  # a prévia e a tela precisam do Pillow; o resto do Echo não
+    Image = ImageDraw = ImageFont = None
+
+W, H = 1280, 720
+OMBRO_COMMIT = "f48d6a44bbb059930d7a136ab64c4a6363cdff53"
+OMBRO_PINS = {   # SHA-256 dos arquivos do Ombro nessa referência
+    "logging_config.py": "3c04b58a88b6abfc5d830636db276176284eea5e32e94d18baaa3d3317080638",
+    "usb_direto.py": "0b8f43fa6969e2d1e51be2bc7409dad362af26894ea4393379060ccd74fd16ee",
+    "tur_usb.py": "3638a709b49e2f8a8c402e5396f0fcad04aa3bdd3712ecf5240d8729bd099567",
+}
+DEFAULT_INTERVAL_S = 1.0      # cadência inicial PROPOSTA (precisa de aprovação para uso real)
+MIN_INTERVAL_S = 0.5
+BACKOFF_MAX_S = 5.0
+
+BG, CARD, GOLD = (14, 17, 22), (28, 33, 41), (255, 196, 0)
+GREEN, GRAY, RED, WHITE, DIM = (46, 204, 113), (140, 148, 158), (200, 50, 50), (235, 238, 242), (96, 104, 114)
+
+
+# ---------------------------------------------------------------- modelo do quadro
+@dataclass(frozen=True)
+class Member:
+    name: str
+    lead: bool
+    state: Optional[str]          # "WORKING", "UNKNOWN" ou None (fonte indisponível: sem estado)
+    homonym: Optional[Tuple[int, int]] = None   # (posição, total) entre membros de mesmo nome
+
+
+@dataclass(frozen=True)
+class View:
+    channel: str
+    members: Tuple[Member, ...]
+    banner: Optional[str] = None  # texto de alerta (fonte indisponível, encerrado...)
+
+
+def build_view(channel: str, lead_id: Optional[str], members: List[tuple], working: Optional[Dict[str, str]],
+               banner: Optional[str] = None) -> View:
+    """members: (agent_id, nome, ...) da composição; working: agent_id -> provedor efetivo (None = sem atividade válida)."""
+    names = [m[1] for m in members]
+    seen: Dict[str, int] = {}
+    out = []
+    for m in members:
+        seen[m[1]] = seen.get(m[1], 0) + 1
+        dup = (seen[m[1]], names.count(m[1])) if names.count(m[1]) > 1 else None
+        state = None if working is None or banner else (eo.WORKING if m[0] in working else eo.UNKNOWN)
+        out.append(Member(m[1], m[0] == lead_id, state, dup))
+    return View(channel, tuple(out), banner)
+
+
+def fixture_view(kind: str = "normal") -> View:
+    """Quadro SINTÉTICO: homônimos, líder, WORKING e UNKNOWN."""
+    members = [("m1", "Maestro"), ("m2", "Builder"), ("m3", "Reviewer"), ("m4", "Research"), ("m5", "Maestro"), ("m6", "Knowledge")]
+    working = {"m1": "codex", "m3": "claude"}
+    if kind == "unavailable":
+        return build_view("Echo", "m1", members, None, "FONTE INDISPONÍVEL: dados anteriores ocultados")
+    return build_view("Echo", "m1", members, working)
+
+
+def view_key(view: View):
+    return (view.channel, view.banner, tuple((m.name, m.lead, m.state, m.homonym) for m in view.members))
+
+
+# ---------------------------------------------------------------- desenho
+_SYSTEM_FONTS = ("/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Helvetica.ttc",
+                 "/Library/Fonts/Arial.ttf")      # com acentos; a fonte embutida do Pillow não tem Í, ô nem —
+_font_path: Optional[str] = None
+for _candidate in _SYSTEM_FONTS:
+    if Image is not None and Path(_candidate).is_file():
+        try:
+            ImageFont.truetype(_candidate, 12)
+            _font_path = _candidate
+            break
+        except OSError:
+            pass
+
+
+def _font(size: int):
+    if _font_path:
+        return ImageFont.truetype(_font_path, size)
+    try:
+        return ImageFont.load_default(size)
+    except TypeError:  # Pillow antigo: só a fonte bitmap
+        return ImageFont.load_default()
+
+
+def _txt(text: str) -> str:
+    """Sem fonte do sistema, a embutida não desenha acentos: cai para ASCII (nunca caixas de glifo ausente)."""
+    if _font_path:
+        return text
+    plain = unicodedata.normalize("NFKD", text.replace("—", "-").replace("·", "-"))
+    return "".join(c for c in plain if not unicodedata.combining(c)).encode("ascii", "replace").decode()
+
+
+def _fit(draw, text: str, font, width: int) -> str:
+    if draw.textlength(text, font=font) <= width:
+        return text
+    while text and draw.textlength(text + "...", font=font) > width:
+        text = text[:-1]
+    return text + "..."
+
+
+def _state(draw, x_right: int, y: int, size: int, state: Optional[str]) -> None:
+    font = _font(size)
+    label = state or "—"
+    colour = GREEN if state == eo.WORKING else GRAY if state else DIM
+    width = int(draw.textlength(label, font=font))
+    draw.text((x_right - width, y), label, font=font, fill=colour)
+    r = size // 3
+    cx, cy = x_right - width - 2 * r, y + size // 2
+    if state:
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=colour)
+    else:
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=DIM, width=2)
+
+
+def _label(m: Member, draw=None, font=None, width: int = 0) -> str:
+    """Nome com a marca de homônimo; se não couber, o nome encolhe e a marca curta (i/n) fica sempre visível."""
+    if not m.homonym:
+        return _fit(draw, m.name, font, width) if draw else m.name
+    full = "%s · homônimo %d/%d" % (m.name, *m.homonym)
+    if draw is None or draw.textlength(full, font=font) <= width:
+        return full
+    tail = " (%d/%d)" % m.homonym
+    return _fit(draw, m.name, font, width - int(draw.textlength(tail, font=font))) + tail
+
+
+def render_view(view: View):
+    """Quadro 1280x720 (paisagem, antes da rotação para o painel nativo)."""
+    img = Image.new("RGB", (W, H), BG)
+    d = ImageDraw.Draw(img)
+    text, length = d.text, d.textlength            # todo texto passa por _txt (acentos só com fonte que os tenha)
+    d.text = lambda xy, s, *a, **k: text(xy, _txt(s), *a, **k)
+    d.textlength = lambda s, *a, **k: length(_txt(s), *a, **k)
+    working = sum(1 for m in view.members if m.state == eo.WORKING)
+    d.text((40, 22), _fit(d, view.channel, _font(52), 760), font=_font(52), fill=WHITE)
+    d.text((W - 40 - int(d.textlength("Echo · Mission Control", font=_font(22))), 24), "Echo · Mission Control",
+           font=_font(22), fill=GRAY)
+    summary = "%d membros" % len(view.members) + ("" if view.banner else " · %d WORKING" % working)
+    d.text((W - 40 - int(d.textlength(summary, font=_font(26))), 58), summary, font=_font(26), fill=GRAY)
+    top = 112
+    if view.banner:
+        d.rectangle((0, top, W, top + 52), fill=RED)
+        d.text((40, top + 10), _fit(d, view.banner, _font(28), W - 80), font=_font(28), fill=WHITE)
+        top += 68
+    lead = next((m for m in view.members if m.lead), None)
+    if lead:
+        d.rounded_rectangle((40, top, W - 40, top + 112), radius=14, fill=CARD, outline=GOLD if not view.banner else DIM, width=4)
+        d.text((64, top + 10), "LÍDER", font=_font(20), fill=GOLD if not view.banner else DIM)
+        d.text((64, top + 40), _label(lead, d, _font(46), 820), font=_font(46), fill=WHITE if not view.banner else GRAY)
+        _state(d, W - 72, top + 36, 40, lead.state)
+        top += 132
+    rest = [m for m in view.members if not m.lead]
+    n = len(rest)
+    if n:
+        cols = 1 if n <= 6 else 2 if n <= 14 else 3 if n <= 24 else 4
+        per_col = math.ceil(n / cols)
+        row_h = max(20, min(72, (H - 24 - top) // per_col))
+        col_w = (W - 80 - 16 * (cols - 1)) // cols
+        for i, m in enumerate(rest):
+            col, row = divmod(i, per_col)
+            x, y = 40 + col * (col_w + 16), top + row * row_h
+            d.rounded_rectangle((x, y, x + col_w, y + row_h - 8), radius=10, fill=CARD)
+            name_size, state_size = max(12, int(row_h * 0.42)), max(11, int(row_h * 0.34))
+            state_width = int(d.textlength(m.state or "—", font=_font(state_size))) + 2 * (state_size // 3) + 40
+            colour = WHITE if not view.banner else GRAY
+            d.text((x + 18, y + (row_h - 8 - name_size) // 2),
+                   _label(m, d, _font(name_size), col_w - state_width - 18), font=_font(name_size), fill=colour)
+            _state(d, x + col_w - 18, y + (row_h - 8 - state_size) // 2, state_size, m.state)
+    return img
+
+
+def to_native(img, flip: bool = False):
+    """Paisagem 1280x720 -> 720x1280 do painel, pela convenção do Ombro (ROTATE_270; ROTATE_90 com --flip)."""
+    transpose = getattr(Image, "Transpose", Image)
+    return img.transpose(transpose.ROTATE_90 if flip else transpose.ROTATE_270)
+
+
+# ---------------------------------------------------------------- driver do Ombro (referência pinada)
+class Refused(Exception):
+    """Recusa segura: nada foi assumido."""
+
+
+def load_ombro(directory: Path, pins: Optional[Dict[str, str]] = None) -> types.SimpleNamespace:
+    """Lê uma vez os arquivos pinados do Ombro, confere o SHA-256 e executa esses mesmos bytes (sem sys.path, sem pycache)."""
+    pins = OMBRO_PINS if pins is None else pins
+    directory = Path(directory)
+    sources = {}
+    for name, digest in pins.items():
+        f = directory / name
+        if f.is_symlink() or not f.is_file():
+            raise Refused("referência do Ombro incompleta")
+        data = f.read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise Refused("referência do Ombro diferente da pinada")
+        sources[name[:-3]] = (str(f), data)
+    loaded: List[str] = []
+    try:
+        for mod_name in ("logging_config", "usb_direto", "tur_usb"):
+            if mod_name not in sources:
+                continue
+            path, data = sources[mod_name]
+            module = types.ModuleType(mod_name)
+            module.__file__ = path
+            sys.modules[mod_name] = module
+            loaded.append(mod_name)
+            exec(compile(data, path, "exec"), module.__dict__)   # noqa: S102 - bytes já conferidos pelo hash
+    except ImportError:
+        for mod_name in loaded:
+            sys.modules.pop(mod_name, None)
+        raise Refused("dependência do driver ausente (Pillow)") from None
+    tur = sys.modules["tur_usb"]
+    return types.SimpleNamespace(procurar=tur.procurar, problema_nos_descritores=tur.problema_nos_descritores,
+                                 TransporteUsb=tur.TransporteUsb, TelaTurUsb=tur.TelaTurUsb, problema=tur.problema)
+
+
+def acquire_screen(ombro):
+    """Exatamente uma TURZX 5,2" válida; zero, várias ou ocupada: recusa. Nunca derruba processo, reinicia ou muda brilho."""
+    if ombro.problema():
+        raise Refused("dependências USB ausentes (PyUSB, libusb ou PyCryptodome)")
+    valid = [dev for dev in ombro.procurar() if ombro.problema_nos_descritores(dev) is None]
+    if not valid:
+        raise Refused("nenhuma TURZX 1cbe:0050 válida encontrada")
+    if len(valid) > 1:
+        raise Refused("mais de uma TURZX 1cbe:0050 válida: recusado")
+    tela = ombro.TelaTurUsb(ombro.TransporteUsb(valid[0]))
+    try:
+        tela.abrir()          # em falha, o driver já libera o que abriu
+    except Exception:  # noqa: BLE001 - ocupada, sem permissão ou sem resposta: recusa, sem insistir
+        raise Refused("tela ocupada ou sem resposta: recusado (libere-a no Ombro e tente de novo)") from None
+    return tela
+
+
+def _send(tela, view: View, flip: bool) -> None:
+    tela.enviar_imagem(to_native(render_view(view), flip))
+
+
+def run_usb(args, err, ombro=None, sleep: Callable[[float], None] = time.sleep) -> int:
+    """Uma composição, depois atividade periódica de um canal. Ctrl-C ou falha liberam a tela. Sem reconexão automática."""
+    cid = args.channel_id
+    try:
+        ombro = ombro or load_ombro(args.ombro_dir)
+        gen0, (channel, lead, members) = eo._read_openbot(eo._roster_query(("id", cid)))
+        ids = [m[0] for m in members]
+        tela = acquire_screen(ombro)
+    except Refused as e:
+        print("recusado: %s." % e, file=err)
+        return 6
+    except PermissionError:
+        print("recusado: caminho do banco do OpenBot sem os controles exigidos.", file=err)
+        return 3
+    except eo.SourceUnavailable as e:
+        print("INDISPONÍVEL: fonte do OpenBot (%s); nada foi assumido." % e, file=err)
+        return 4
+    except eo.SourceError as e:
+        print("erro: %s." % e, file=err)
+        return 5
+    code, last, fails = 0, None, 0
+    try:
+        while True:
+            banner = None
+            try:
+                gen, working = eo.read_channel_activity(cid, ids)
+                if gen != gen0:
+                    banner, working = "FONTE MUDOU: composição pode estar defasada; reinicie o Echo", None
+                fails = 0
+            except eo.SourceUnavailable:
+                banner, working = "FONTE INDISPONÍVEL: dados anteriores ocultados", None
+                fails += 1
+            except PermissionError:
+                print("recusado: caminho do banco do OpenBot sem os controles exigidos.", file=err)
+                code = 3
+                break
+            except eo.SourceError as e:
+                print("erro: %s." % e, file=err)
+                code = 5
+                break
+            view = build_view(channel, lead, members, working, banner)
+            if view_key(view) != last:           # quadro só quando mudou
+                if last is not None and banner:
+                    print("fonte indisponível ou alterada; quadro de aviso enviado.", file=err)
+                _send(tela, view, args.flip)
+                last = view_key(view)
+            sleep(args.interval if not fails else min(BACKOFF_MAX_S, args.interval * 2 ** fails))
+    except KeyboardInterrupt:
+        code = 0
+    except OSError:
+        print("falha na tela USB: desconectada ou recusou o envio; reconecte e reinicie manualmente.", file=err)
+        code = 7
+    finally:
+        try:   # o último quadro não pode parecer atual depois que o Echo sai
+            if tela.aberta and code != 7:
+                _send(tela, build_view(channel, lead, members, None, "ECHO ENCERRADO: dados não são atuais"), args.flip)
+        except BaseException:  # noqa: BLE001 - arrumação; a liberação abaixo é o que importa
+            pass
+        tela.fechar()
+    return code
+
+
+# ---------------------------------------------------------------- CLI
+def main(argv: Optional[List[str]] = None, out=None, err=None, ombro=None, sleep=time.sleep) -> int:
+    out, err = out or sys.stdout, err or sys.stderr
+    p = argparse.ArgumentParser(prog="echo_demo", description="Demonstração do Mission Control do Echo.")
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--preview", type=Path, metavar="ARQ.png", help="grava um quadro de fixture sintética (sem USB nem SQLite)")
+    mode.add_argument("--usb", action="store_true", help="envia o Mission Control de um canal à TURZX 5,2\" (posse explícita)")
+    p.add_argument("--unavailable", action="store_true", help="(prévia) desenha o quadro de fonte indisponível")
+    p.add_argument("--channel-id", help="ID estável do canal (com --usb)")
+    p.add_argument("--ombro-dir", type=Path, help="pasta do Ombro na referência pinada (com --usb)")
+    p.add_argument("--screen-released", action="store_true",
+                   help="confirma que um humano liberou a tela no Ombro (exigido por --usb)")
+    p.add_argument("--interval", type=float, default=DEFAULT_INTERVAL_S,
+                   help="segundos entre leituras de atividade; finito e >= %s (padrão %s, proposto)" % (MIN_INTERVAL_S, DEFAULT_INTERVAL_S))
+    p.add_argument("--flip", action="store_true", help="paisagem invertida (ROTATE_90 no lugar de ROTATE_270)")
+    args = p.parse_args(argv)
+    if Image is None:
+        p.error("falta o Pillow (pip install pillow)")
+    if args.preview:
+        if args.channel_id or args.ombro_dir or args.screen_released:
+            p.error("--preview não aceita --channel-id, --ombro-dir nem --screen-released")
+        if args.preview.suffix.lower() != ".png" or args.preview.exists():
+            p.error("--preview exige um caminho .png que ainda não exista")
+        render_view(fixture_view("unavailable" if args.unavailable else "normal")).save(args.preview, "PNG")
+        print("prévia sintética gravada (%dx%d, paisagem)" % (W, H), file=out)
+        return 0
+    if args.unavailable:
+        p.error("--unavailable só vale com --preview")
+    if not args.channel_id or not args.ombro_dir:
+        p.error("--usb exige --channel-id e --ombro-dir")
+    if not args.screen_released:
+        p.error("--usb exige --screen-released: um humano precisa liberar a tela no Ombro antes")
+    if not math.isfinite(args.interval) or args.interval < MIN_INTERVAL_S:
+        p.error("--interval deve ser finito e >= %s s" % MIN_INTERVAL_S)
+    return run_usb(args, err, ombro=ombro, sleep=sleep)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

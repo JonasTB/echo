@@ -443,23 +443,48 @@ def _roster_query(selector: Tuple[str, str]):
             check()
         finally:
             conn.execute("ROLLBACK")
-        if len(active) > 256:
-            raise SourceError("evidência incoerente: turnos em excesso")
-        per_turn: Dict[Tuple[str, str], List[tuple]] = {}
-        for aid, tid, provider in active:
-            if aid in agents:
-                per_turn.setdefault((aid, tid), []).append((provider,))
-        working: Dict[str, List[str]] = {}
-        for (aid, _), items in sorted(per_turn.items()):
-            working.setdefault(aid, []).append(_one(items, 0, _provider))
+        working = _working(active, set(ids))
         members = []
         for aid in ids:
-            provs = set(working.get(aid, []))
-            effective = next(iter(provs)) if len(provs) == 1 else "UNKNOWN"
-            members.append((aid, _sanitize(agents[aid][0]), _sanitize(agents[aid][1]), effective,
+            members.append((aid, _sanitize(agents[aid][0]), _sanitize(agents[aid][1]), working.get(aid, "UNKNOWN"),
                             WORKING if aid in working else UNKNOWN))
         return _sanitize(name), (lead if ltype == "text" and lead in set(ids) else None), members
     return run
+
+
+def _working(active: List[tuple], ids: set) -> Dict[str, str]:
+    """Membros com turno running comprovado neste canal -> provedor efetivo (UNKNOWN se os turnos divergem)."""
+    if len(active) > 256:
+        raise SourceError("evidência incoerente: turnos em excesso")
+    per_turn: Dict[Tuple[str, str], List[tuple]] = {}
+    for aid, tid, provider in active:
+        if aid in ids:
+            per_turn.setdefault((aid, tid), []).append((provider,))
+    seen: Dict[str, set] = {}
+    for (aid, _), items in sorted(per_turn.items()):
+        seen.setdefault(aid, set()).add(_one(items, 0, _provider))
+    return {aid: (next(iter(provs)) if len(provs) == 1 else "UNKNOWN") for aid, provs in seen.items()}
+
+
+def _activity_query(cid: str, ids: List[str]):
+    """Só a atividade (turnos running) do canal e dos membros já carregados; não relê a composição."""
+    def run(conn: sqlite3.Connection, check: Callable[[], None]):
+        conn.execute("BEGIN")
+        try:
+            _check_source(conn, {k: ROSTER_REQUIRED[k] for k in (
+                "projection_turns", "projection_threads", "projection_channel_contexts", "projection_provider_sessions")})
+            check()
+            active = conn.execute(Q_ROSTER_ACTIVE, (cid,)).fetchall()
+            check()
+        finally:
+            conn.execute("ROLLBACK")
+        return _working(active, set(ids))
+    return run
+
+
+def read_channel_activity(cid: str, ids: List[str]):
+    """Uma leitura curta: ((st_dev, st_ino), {agent_id: provedor efetivo} dos membros com turno running)."""
+    return _read_openbot(_activity_query(cid, ids))
 
 
 def _run_roster(out, selector: Tuple[str, str]) -> int:

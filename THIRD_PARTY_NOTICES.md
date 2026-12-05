@@ -27,3 +27,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+`echo_demo.py` não copia código do Ombro: em tempo de execução, e só no modo `--usb`, carrega de uma pasta
+indicada pelo usuário os arquivos `tur_usb.py`, `usb_direto.py` e `logging_config.py` (mesma referência
+f48d6a44bbb059930d7a136ab64c4a6363cdff53, mesma licença MIT acima, SHA-256 pinados no código). Se esses arquivos
+forem redistribuídos junto com o Echo, o aviso MIT acima deve acompanhá-los.
