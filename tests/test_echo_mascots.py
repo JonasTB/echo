@@ -497,8 +497,8 @@ class ConstellationRender(unittest.TestCase):
         links = (("id00", "id01", True), ("id00", "id02", True), ("id00", "id03", False), ("id01", "id02", True),
                  ("id02", "id03", True), ("id03", "id04", False))
         view, mascots, geom, img, spy = self.render(members, "id00", ["id00"], links=links)
-        strip = next(t for t, b in spy.items if b[1] >= em.STRIP.y and ("→" in t or "↔" in t))
-        self.assertEqual(strip.count("→") + strip.count("↔"), echo_orbit.MAX_LINKS)
+        strip = next(t for t, b in spy.items if b[1] >= em.STRIP.y and t.startswith("Associação operacional · "))
+        self.assertEqual(strip.count("→") + strip.count(" / "), echo_orbit.MAX_LINKS)
 
     APPROVED = (("id00", "id01", True), ("id00", "id03", False), ("id01", "id03", True))   # Maestro->Builder, Maestro<->Research, Builder->Research
 
@@ -532,12 +532,13 @@ class ConstellationRender(unittest.TestCase):
 
     def test_strip_and_drawing_come_from_the_same_list_of_routes(self):
         view, geom, img, texts, shown, _ = self.captured_routes(self.APPROVED)
-        strip = next(t for t, b in texts.items if b[1] >= em.STRIP.y and ("→" in t or "↔" in t))
+        strip = next(t for t, b in texts.items if b[1] >= em.STRIP.y and t.startswith("Associação operacional · "))
         names = [m.name for m in view.members]
-        expected = "   ·   ".join("%s %s %s" % (names[a], "→" if d else "↔", names[b]) for a, b, d, _ in shown)
-        self.assertEqual(strip, expected)
+        expected = "   ·   ".join("%s %s %s" % (names[a], "→" if d else "/", names[b]) for a, b, d, _ in shown)
+        self.assertEqual(strip, "Associação operacional · " + expected)
         self.assertEqual(strip.count("→"), 2)
-        self.assertEqual(strip.count("↔"), 1)
+        self.assertEqual(strip.count(" / "), 1)
+        self.assertNotIn("↔", strip)
 
     def test_a_link_without_a_safe_route_is_neither_drawn_nor_listed(self):
         echo_orbit._route.cache_clear()
@@ -546,7 +547,8 @@ class ConstellationRender(unittest.TestCase):
         echo_orbit._route.cache_clear()
         self.assertEqual(shown, [])
         self.assertEqual(self.violet(img, (0, 118, 1280, 490)), 0)
-        self.assertFalse(any("→" in t or "↔" in t for t, b in texts.items))
+        self.assertFalse(any("→" in t or "↔" in t or (b[1] >= em.STRIP.y and " / " in t and "Associação" in t)
+                             for t, b in texts.items))
         self.assertTrue(any("sem evidência" in t for t, _ in texts.items))
 
     def test_direction_is_kept_in_the_route_and_neutral_links_have_no_arrow(self):

@@ -466,8 +466,82 @@ def _working(active: List[tuple], ids: set) -> Dict[str, str]:
     return {aid: (next(iter(provs)) if len(provs) == 1 else "UNKNOWN") for aid, provs in seen.items()}
 
 
-def _activity_query(cid: str, ids: List[str]):
-    """Só a atividade (turnos running) do canal e dos membros já carregados; não relê a composição."""
+MAX_TASKS = 4096           # linhas do canal (pais e histórico incluídos); acima disso não há associação nenhuma
+LINK_BUDGET_S = 0.1        # teto cooperativo da etapa de associações, dentro de BUDGET_S
+LINK_REQUIRED = {
+    "projection_channels": ("channel_id", "channel_json"),
+    "projection_channel_tasks": ("task_id", "channel_id", "task_json"),
+}
+Q_LINK_MEMBERS_TYPE = "SELECT json_type(channel_json, '$.members') FROM projection_channels WHERE channel_id = ?"
+Q_LINK_COUNT = ("SELECT COUNT(*) FROM (SELECT 1 FROM projection_channel_tasks INDEXED BY channel_tasks_channel "
+                "WHERE channel_id = ? LIMIT 4097)")
+# Filha pelo índice do canal; pai pela chave primária (o "+" impede o índice do canal no pai) e no mesmo canal.
+# Só saem os dois donos, já filtrados e em ordem binária: nunca IDs de tarefa, JSON inteiro ou texto.
+Q_LINK_PAIRS = (
+    "SELECT DISTINCT min(child, parent) AS a, max(child, parent) AS b FROM ("
+    "SELECT json_extract(c.task_json, '$.ownerAgentId') AS child, json_extract(p.task_json, '$.ownerAgentId') AS parent "
+    "FROM projection_channel_tasks c INDEXED BY channel_tasks_channel "
+    "CROSS JOIN projection_channel_tasks p "
+    "ON p.task_id = json_extract(c.task_json, '$.parentTaskId') AND +p.channel_id = c.channel_id "
+    "WHERE c.channel_id = ? AND json_type(c.task_json, '$.parentTaskId') = 'text' "
+    "AND json_type(c.task_json, '$.ownerAgentId') = 'text' AND json_type(p.task_json, '$.ownerAgentId') = 'text' "
+    "AND json_type(c.task_json, '$.state') = 'text' AND json_type(p.task_json, '$.state') = 'text' "
+    "AND json_extract(c.task_json, '$.state') IN ('queued', 'running', 'waiting') "
+    "AND json_extract(p.task_json, '$.state') IN ('queued', 'running', 'waiting')"
+    ") WHERE child <> parent AND child IN ({ids}) AND parent IN ({ids}) ORDER BY a, b LIMIT 4")
+
+
+def _link_pairs(conn: sqlite3.Connection, cid: str, ids: List[str]) -> Tuple[Tuple[str, str], ...]:
+    """Até 4 pares de donos distintos (tarefa filha e pai ativas) entre os membros atuais que estão na tela."""
+    _check_source(conn, LINK_REQUIRED)
+    valid = conn.execute(Q_ROSTER_VALID, (cid,)).fetchone()
+    if not valid or valid[0] != 1 or conn.execute(Q_LINK_MEMBERS_TYPE, (cid,)).fetchone()[0] != "array":
+        raise SourceError("membros do canal ilegíveis")
+    rows = conn.execute(Q_ROSTER_MEMBERS, (cid,)).fetchall()
+    if len(rows) > MAX_MEMBERS or any(r[0] != "object" or r[1] != "text" or not r[2] for r in rows):
+        raise SourceError("membros do canal inválidos")
+    current = {r[2] for r in rows}
+    if len(current) != len(rows):
+        raise SourceError("membros do canal repetidos")
+    if conn.execute(Q_LINK_COUNT, (cid,)).fetchone()[0] > MAX_TASKS:
+        raise SourceError("histórico de tarefas acima do teto")
+    shown = sorted(current & set(ids))
+    if len(shown) < 2:
+        return ()
+    query = Q_LINK_PAIRS.format(ids=",".join("?" * len(shown)))
+    return tuple((a, b) for a, b in conn.execute(query, (cid, *shown, *shown)))
+
+
+def _associations(conn: sqlite3.Connection, check: Callable[[], None], cid: str, ids: List[str]):
+    """Etapa isolada: falha local devolve None (a atividade já lida continua valendo); o orçamento global segue fatal
+    para a leitura inteira."""
+    limit = time.monotonic() + LINK_BUDGET_S
+
+    def interrupt() -> int:
+        try:
+            check()
+        except SourceUnavailable:
+            return 1
+        return 1 if time.monotonic() > limit else 0
+
+    conn.set_progress_handler(interrupt, 1000)
+    try:
+        pairs = _link_pairs(conn, cid, ids)
+        if time.monotonic() > limit:
+            pairs = None
+    except (sqlite3.Error, SourceError, ValueError, TypeError):
+        pairs = None
+    finally:
+        conn.set_progress_handler(None, 0)
+    check()
+    return pairs
+
+
+def _activity_query(cid: str, ids: List[str], links: bool = False):
+    """Atividade (turnos running) do canal e dos membros já carregados; a composição exibida não é relida.
+
+    Com `links`, a mesma transação lê depois as associações e devolve (atividade, pares ou None).
+    """
     def run(conn: sqlite3.Connection, check: Callable[[], None]):
         conn.execute("BEGIN")
         try:
@@ -476,15 +550,23 @@ def _activity_query(cid: str, ids: List[str]):
             check()
             active = conn.execute(Q_ROSTER_ACTIVE, (cid,)).fetchall()
             check()
+            pairs = _associations(conn, check, cid, ids) if links else None
         finally:
             conn.execute("ROLLBACK")
-        return _working(active, set(ids))
+        working = _working(active, set(ids))
+        return (working, pairs) if links else working
     return run
 
 
 def read_channel_activity(cid: str, ids: List[str]):
     """Uma leitura curta: ((st_dev, st_ino), {agent_id: provedor efetivo} dos membros com turno running)."""
     return _read_openbot(_activity_query(cid, ids))
+
+
+def read_channel_snapshot(cid: str, ids: List[str]):
+    """Leitura do modo animado: (geração, atividade, pares de associação ou None se só eles falharam)."""
+    generation, (working, pairs) = _read_openbot(_activity_query(cid, ids, links=True))
+    return generation, working, pairs
 
 
 def _run_roster(out, selector: Tuple[str, str]) -> int:

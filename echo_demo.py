@@ -64,6 +64,7 @@ class View:
     providers: Tuple[str, ...] = ()                    # provedores em uso (sem repetição), para o rodapé; só nomes
     links: Tuple[Tuple[int, int, bool], ...] = ()      # (membro origem, membro destino, direção comprovada) com evidência
     tag: Optional[str] = None                          # rótulo de fixture na prévia (nunca em execução operacional)
+    links_off: bool = False                            # associações indisponíveis (só a faixa avisa)
 
 
 PROVIDER_NAMES = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "grok": "Grok",
@@ -77,7 +78,7 @@ def provider_labels(values) -> Tuple[str, ...]:
 
 def build_view(channel: str, lead_id: Optional[str], members: List[tuple], working: Optional[Dict[str, str]],
                banner: Optional[str] = None, links: tuple = (), providers: Optional[Tuple[str, ...]] = None,
-               tag: Optional[str] = None) -> View:
+               tag: Optional[str] = None, links_off: bool = False) -> View:
     """members: (agent_id, nome, ...) da composição; working: agent_id -> provedor efetivo (None = sem atividade válida).
     links: (id origem, id destino, direcional) com evidência real; providers: já normalizados (senão vêm de `working`)."""
     names = [m[1] for m in members]
@@ -100,7 +101,7 @@ def build_view(channel: str, lead_id: Optional[str], members: List[tuple], worki
         a, b = (index[src], index[dst]) if directed else sorted((index[src], index[dst]))
         if (a, b, bool(directed)) not in seen_links:
             seen_links.append((a, b, bool(directed)))
-    return View(channel, tuple(out), banner, tuple(providers or ()), tuple(seen_links), tag)
+    return View(channel, tuple(out), banner, tuple(providers or ()), tuple(seen_links), tag, links_off and not banner)
 
 
 def fixture_view(kind: str = "normal") -> View:
@@ -116,7 +117,7 @@ def fixture_view(kind: str = "normal") -> View:
 
 
 def view_key(view: View):
-    return (view.channel, view.banner, view.providers, view.links,
+    return (view.channel, view.banner, view.providers, view.links, view.links_off,
             tuple((m.name, m.lead, m.state, m.homonym) for m in view.members))
 
 

@@ -288,20 +288,28 @@ def render(view, mascots: List, geom, now: float):
         _centered(d, cx, cy + r + em.LABEL_GAP, text, font, MUTED if banner else TEXT)   # sobre fundo liso: ligação não cobre texto
         colour = GREEN if working_now else FAINT if member.state or banner else (60, 62, 72)
         _centered(d, cx, cy + r + em.LABEL_GAP + em.NAME_H, label, nfont, colour)
-    # faixa de comunicação e delegação
+    # faixa de associação operacional
     strip = geom.strip
     if banner:
         d.text((strip.x + 16, strip.y + 11), ed._fit(d, view.banner, ed._font_bold(17), strip.w - 32), font=ed._font_bold(17),
                fill=TEXT)
     else:
         names = [_short(d, m) for m in view.members]
+        font, room = ed._font(16), strip.w - 60
         if shown:
-            text = "   ·   ".join("%s %s %s" % (names[a], "→" if directed else "↔", names[b])
-                                  for a, b, directed, _ in shown)
+            def line(label):
+                return "Associação operacional · " + "   ·   ".join(
+                    "%s %s %s" % (label(names[a]), "→" if directed else "/", label(names[b]))
+                    for a, b, directed, _ in shown)
+            text = line(str)
+            if d.textlength(text, font=font) > room:       # encurta os nomes, nunca esconde um par desenhado
+                each = int((room - d.textlength(line(lambda n: "..."), font=font)) / (2 * len(shown)))
+                text = line(lambda n: ed._fit(d, n, font, each))
             dot, colour = VIOLET, TEXT
         else:
-            text, dot, colour = "Comunicação e delegação · sem evidência nesta fonte", FAINT, FAINT
+            note = "indisponível nesta leitura" if view.links_off else "sem evidência exibível nesta fonte"
+            text, dot, colour = "Associação operacional · " + note, FAINT, FAINT
         d.ellipse((strip.x + 14, strip.y + 17, strip.x + 22, strip.y + 25), fill=dot)
-        d.text((strip.x + 34, strip.y + 11), ed._fit(d, text, ed._font(16), strip.w - 60), font=ed._font(16), fill=colour)
+        d.text((strip.x + 34, strip.y + 11), ed._fit(d, text, font, room), font=font, fill=colour)
     _footer(d, view, geom)
     return img

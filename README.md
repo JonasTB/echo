@@ -115,7 +115,7 @@ de aviso (estados ocultados, nunca `IDLE`): o último quadro nunca fica parecend
 2. lê a composição **uma vez** (`_read_openbot` + `_roster_query`, mesmos controles do `--openbot-roster`);
 3. exige exatamente um 1cbe:0050 com descritores válidos (zero ou vários: recusa; ocupado: recusa, sem
    derrubar processos) e só então assume a interface;
-4. a cada ciclo uma leitura curta de atividade (`Q_ROSTER_ACTIVE`, só o canal e os membros carregados, por
+4. (modo estático) a cada ciclo uma leitura curta de atividade (`Q_ROSTER_ACTIVE`, só o canal e os membros carregados, por
    identidade interna; sem reler a composição, sem tabelas ou colunas novas, sem tocar no watch de 500 ms);
 5. Ctrl-C (saída 0) ou falha libera a interface depois de um quadro "ECHO ENCERRADO". Desconexão (saída 7) não
    reconecta sozinha: reconectar e reiniciar manualmente. Saídas: 3 caminho inseguro, 4 fonte indisponível no início,
@@ -145,13 +145,31 @@ atividade antiga.
 
 Composição (Mission Control Orbital): sem cartões individuais. O líder comprovado fica no eixo central, com anel
 dourado e selo "LÍDER"; os demais (até 7) ficam em órbitas elípticas discretas, cada um com anel próprio e nome e
-estado abaixo. As elipses são só estrutura fixa, nunca conexões. Uma faixa de comunicação/delegação mostra
-"sem evidência nesta fonte" enquanto não houver prova. Camada dinâmica de ligações: linhas finas com brilho suave e
-pulso; seta só com direção comprovada, senão neutra/bidirecional; no máximo 4 simultâneas. Cada ligação segue uma
-curva que desvia de anéis, nomes e estados de terceiros; sem rota segura, a ligação não é desenhada nem listada na faixa. A fonte atual (leitura
-de atividade do canal) NÃO traz evidência de comunicação, então nenhuma linha é desenhada em uso real; a estrutura
-está pronta e só é ativada por dados comprovados. `--links` gera ligações ilustrativas, apenas em prévia/fixture,
-rotuladas como "não são dados". Rodapé "Provider Usage" de altura fixa: um cartão por provedor distinto dos agentes
+estado abaixo. As elipses são só estrutura fixa, nunca conexões. Camada dinâmica de ligações: linhas finas com
+brilho suave e pulso; no máximo 4 simultâneas. Cada ligação segue uma curva que desvia de anéis, nomes e estados de
+terceiros; sem rota segura, a ligação não é desenhada nem listada na faixa (podem aparecer menos de 4). `--links`
+gera ligações ilustrativas, apenas em prévia/fixture, rotuladas como "não são dados".
+
+**Associação operacional** (só neste modo): dois membros são ligados quando um é dono de uma tarefa do canal cuja
+tarefa pai, no mesmo canal, é do outro, com as duas em `queued`, `running` ou `waiting`. Não depende de `WORKING` e
+não indica mensagem, direção nem comunicação: sem seta; a faixa lista `Nome / Nome` (nomes longos são encurtados).
+Leitura: na mesma conexão e transação da atividade (e depois dela), revalida os membros atuais (máximo 64), cruza
+com os exibidos e lê de `projection_channel_tasks` só `channel_id`, `task_id`, `$.parentTaskId`, `$.ownerAgentId`
+e `$.state`, pelo índice `channel_tasks_channel` e pela chave primária. Nenhum texto de tarefa é devolvido,
+registrado ou gravado. Pares em ordem binária dos IDs internos, sem repetição, os 4 primeiros.
+
+- **Teto de 4.096 linhas por canal**, contando pais e histórico concluído. Acima disso não há nenhuma ligação (nem
+  parcial). **Limitação conhecida:** um canal maduro fica sem ligações enquanto o histórico exceder o teto.
+- **Falha só das associações** (esquema, membros, SQL, JSON inválido, teto ou subprazo de 100 ms): a atividade
+  continua na tela e a faixa diz "indisponível nesta leitura"; a próxima tentativa é o ciclo normal.
+- **Falha da fonte ou troca do banco:** vale o aviso de sempre, sem ligações.
+- **Exceção aceita pelo Tech Lead (CP010 r3):** só no estresse sintético de 4.096 tarefas de 8 KiB, todas ativas
+  (com 6 ou 64 membros, com ou sem desenho em paralelo), o p95 integral pode passar de 100 ms e algumas leituras
+  ficam sem ligações, com a atividade preservada. Teto, subprazo de 100 ms e limite global de 500 ms não mudam; nos
+  demais cenários o p95 <= 100 ms continua exigido. Ensaio:
+  `VENV/bin/python -B tests/bench_associations.py [amostras] [--render]`.
+
+Rodapé "Provider Usage" de altura fixa: um cartão por provedor distinto dos agentes
 em WORKING (sem duplicar), uma linha enquanto couber, depois modo compacto em duas linhas; sem valores, sem
 janelas 5h/7d presumidas, e "consumo indisponível" quando não há dado. Acima de 7 satélites, ou se a órbita não
 couber, entra a grade de cartões, sem omitir ninguém. A faixa de aviso fica reservada.

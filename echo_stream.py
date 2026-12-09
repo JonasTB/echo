@@ -33,7 +33,8 @@ class Snapshot:
     fatal: Optional[int] = None      # código de saída quando a aquisição não pode continuar
     message: str = ""
     providers: Tuple[str, ...] = ()  # nomes dos provedores em uso (sem repetição); nunca IDs nem conteúdo
-    links: Tuple[Tuple[str, str, bool], ...] = ()   # (id origem, id destino, direcional) COM evidência; a fonte atual não traz
+    links: Tuple[Tuple[str, str, bool], ...] = ()   # (id origem, id destino, direcional) COM evidência
+    links_off: bool = False          # só a etapa de associações falhou: atividade válida, sem ligações
 
 
 class Latest:
@@ -59,7 +60,7 @@ class Acquirer(threading.Thread):
                  read: Optional[Callable] = None, clock: Callable[[], float] = time.monotonic):
         super().__init__(name="echo-acquirer", daemon=True)
         self.cid, self.ids, self.gen0, self.interval, self.slot, self.stop_event = cid, ids, gen0, interval, slot, stop
-        self.read, self.clock = read or eo.read_channel_activity, clock
+        self.read, self.clock = read or eo.read_channel_snapshot, clock
         self.starts: List[float] = []     # instante (monotônico) em que cada leitura começou
         self.fails = 0
 
@@ -67,12 +68,14 @@ class Acquirer(threading.Thread):
         """Uma leitura e uma publicação. False se não dá para continuar (o retrato publicado diz o código)."""
         self.starts.append(self.clock())
         try:
-            gen, working = self.read(self.cid, self.ids)
+            gen, working, *extra = self.read(self.cid, self.ids)
+            pairs = extra[0] if extra else ()     # None = associações indisponíveis nesta leitura (sem recuo nem repetição)
             self.fails = 0
             if gen != self.gen0:
                 self.slot.put(Snapshot(frozenset(), "FONTE MUDOU: composição pode estar defasada; reinicie o Echo"))
             else:
-                self.slot.put(Snapshot(frozenset(working), providers=ed.provider_labels(working.values())))
+                self.slot.put(Snapshot(frozenset(working), providers=ed.provider_labels(working.values()),
+                                       links=tuple((a, b, False) for a, b in pairs or ()), links_off=pairs is None))
         except eo.SourceUnavailable:
             self.fails += 1
             self.slot.put(Snapshot(frozenset(), "FONTE INDISPONÍVEL: dados anteriores ocultados"))
@@ -212,12 +215,12 @@ def run(args, err, ombro=None, clock: Callable[[], float] = time.monotonic,
                 code = snap.fatal
                 break
             now = clock()
-            current = (snap.working, snap.banner, snap.providers, snap.links)
+            current = (snap.working, snap.banner, snap.providers, snap.links, snap.links_off)
             if current != applied:                 # retrato diferente: só aí as transições chegam aos Animadores
                 for aid, mascot in zip(ids, mascots):
                     mascot.set_working(aid in snap.working and not snap.banner, now)
                 view = ed.build_view(channel, lead, members, {a: "" for a in snap.working} if not snap.banner else None,
-                                     snap.banner, links=snap.links, providers=snap.providers)
+                                     snap.banner, links=snap.links, providers=snap.providers, links_off=snap.links_off)
                 if applied is not None:
                     metrics.change()
                 applied = current
