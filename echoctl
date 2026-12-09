@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Cliente do feedback visual do Echo (só biblioteca padrão). Pede ao Echo em execução (com --capture) o quadro atual
+ou uma sequência curta e imprime os caminhos dos PNGs. Saída: 0 ok, 1 recusado, 2 Echo não alcançado."""
+import argparse
+import json
+import os
+import socket
+import stat
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+import echo_capture as ec  # noqa: E402
+
+
+def connect(root: Path):
+    ec.check_root(root)
+    path = root / ec.SOCKET_NAME
+    info = os.lstat(path)
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        raise ec.CaptureError("socket sem os controles exigidos")
+    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        conn.settimeout(15)
+        conn.connect(str(path))
+    except OSError:
+        conn.close()
+        raise
+    return conn
+
+
+def main(argv=None, out=None, err=None, connector=connect) -> int:
+    out, err = out or sys.stdout, err or sys.stderr
+    p = argparse.ArgumentParser(prog="echoctl", description="Captura o quadro aceito pelo driver do Echo.")
+    p.add_argument("--root", type=Path, help="diretório do socket (padrão: o do Echo; usado pelo ensaio sintético)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("screenshot", help="um PNG do quadro atual")
+    cap = sub.add_parser("capture", help="sequência curta (máx. 5 s, 2 FPS, 10 imagens)")
+    cap.add_argument("--duration", type=float, default=5.0)
+    cap.add_argument("--fps", type=float, default=2.0)
+    args = p.parse_args(argv)
+    request = {"cmd": args.cmd}
+    if args.cmd == "capture":
+        if not (0 < args.duration <= ec.MAX_DURATION_S and 0 < args.fps <= ec.MAX_FPS):
+            p.error("--duration deve estar em (0, %g] e --fps em (0, %g]" % (ec.MAX_DURATION_S, ec.MAX_FPS))
+        request.update(duration=args.duration, fps=args.fps)
+    root = Path(os.path.abspath(args.root or ec.default_root()))
+    try:
+        with connector(root) as conn:
+            conn.settimeout(15)
+            conn.sendall(json.dumps(request).encode("ascii") + b"\n")
+            data = b""
+            while not data.endswith(b"\n") and len(data) < 65536:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+        answer = json.loads(data)
+    except (OSError, ValueError, ec.CaptureError):
+        print("echoctl: Echo com captura não alcançado.", file=err)
+        return 2
+    if not answer.get("ok"):
+        print("echoctl: recusado: %s." % answer.get("error"), file=err)
+        return 1
+    batch = root / answer["batch"]
+    print(json.dumps({"files": [str(batch / f) for f in answer["files"]],
+                      "manifest": str(batch / answer["manifest"])}, indent=1), file=out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -188,4 +188,38 @@ requirements-demo.txt` (Mascotinhos 0.2.0 wheel SHA-256 `d648df6d…9871`, Pillo
 O Mascotinhos é instalado, nunca copiado. Sem ele, só o modo estático funciona; os testes dos mascotes são pulados.
 Testes: `VENV/bin/python -B -m unittest discover -s tests`.
 
+### Feedback visual sob demanda (CP 010-B, `--capture`)
+
+Opt-in, só no modo `--usb --mascots`. O Echo guarda em memória uma cópia do último quadro **aceito pelo driver** e
+atende o `echoctl` por um socket Unix no próprio processo. Nada é gravado sem pedido.
+
+```
+VENV/bin/python echo_demo.py --usb --mascots ... --capture
+./echoctl screenshot
+./echoctl capture --duration 5 --fps 2
+```
+
+Saída: caminhos dos PNGs (1280x720, mesma orientação de leitura com ou sem `--flip`) e de um `manifest.json` com nome
+do arquivo, número do quadro, horários UTC de renderização e amostragem e uma geração opaca da sessão. Números de
+quadro repetidos são amostras do mesmo quadro estático. Códigos: 0 ok, 1 recusado, 2 Echo não alcançado.
+
+- **Limites:** um pedido por vez (o segundo é recusado), até 5 s, 2 FPS e 10 imagens; 20 PNGs e 32 MiB no total.
+  Na prática cabem **duas sequências completas** até a primeira expirar (15 min) ou o Echo reiniciar.
+- **Recusa:** fonte indisponível ou trocada, mais de 2 s sem leitura válida, falha da tela, encerramento. Quadros de
+  aviso nunca são capturados. Uma interrupção durante a sequência descarta o lote inteiro, mesmo que a fonte volte.
+  A falha só das associações é um quadro válido (sem linhas).
+- **Arquivos:** `~/Library/Application Support/Echo/visual-feedback`, diretórios 0700, socket e arquivos 0600, sem
+  links simbólicos. Os lotes expiram em 15 min, são apagados ao encerrar e as sobras de uma queda no próximo início.
+  Se o serviço não puder iniciar, a tela segue normalmente e o Echo avisa "captura desativada".
+- **Limitação:** o PNG prova o quadro que o driver aceitou, **não** o que o painel físico mostrou.
+
+Ensaio sintético (sem USB, SQLite nem a raiz acima; roda e termina):
+
+```
+VENV/bin/python -B tests/capture_harness.py --out DIR_NOVO     # ambiente sem permissão de socket: acrescente --sem-bind
+VENV/bin/python -B tests/bench_capture.py                      # pareado, cerca de 11 min; idem para --sem-bind
+```
+
+`--sem-bind` roda o código do `echoctl` no próprio processo, por socketpair: não prova o socket.
+
 Avisos de terceiros em `THIRD_PARTY_NOTICES.md`.

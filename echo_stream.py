@@ -16,9 +16,10 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Dict, FrozenSet, List, Optional, Tuple
 
+import echo_capture as ec
 import echo_demo as ed
 import echo_mascots as em
 import echo_observer as eo
@@ -35,6 +36,7 @@ class Snapshot:
     providers: Tuple[str, ...] = ()  # nomes dos provedores em uso (sem repetição); nunca IDs nem conteúdo
     links: Tuple[Tuple[str, str, bool], ...] = ()   # (id origem, id destino, direcional) COM evidência
     links_off: bool = False          # só a etapa de associações falhou: atividade válida, sem ligações
+    rev: int = 0                     # revisão visual para a captura (0 com a captura desligada)
 
 
 class Latest:
@@ -57,10 +59,11 @@ class Acquirer(threading.Thread):
     """Leituras de atividade a cada `interval` s, com recuo até 5 s quando a fonte falha; independentes do envio."""
 
     def __init__(self, cid: str, ids: List[str], gen0, interval: float, slot: Latest, stop: threading.Event,
-                 read: Optional[Callable] = None, clock: Callable[[], float] = time.monotonic):
+                 read: Optional[Callable] = None, clock: Callable[[], float] = time.monotonic,
+                 hub: Optional[ec.Hub] = None):
         super().__init__(name="echo-acquirer", daemon=True)
         self.cid, self.ids, self.gen0, self.interval, self.slot, self.stop_event = cid, ids, gen0, interval, slot, stop
-        self.read, self.clock = read or eo.read_channel_snapshot, clock
+        self.read, self.clock, self.hub = read or eo.read_channel_snapshot, clock, hub
         self.starts: List[float] = []     # instante (monotônico) em que cada leitura começou
         self.fails = 0
 
@@ -72,20 +75,31 @@ class Acquirer(threading.Thread):
             pairs = extra[0] if extra else ()     # None = associações indisponíveis nesta leitura (sem recuo nem repetição)
             self.fails = 0
             if gen != self.gen0:
+                self._invalidate()
                 self.slot.put(Snapshot(frozenset(), "FONTE MUDOU: composição pode estar defasada; reinicie o Echo"))
             else:
-                self.slot.put(Snapshot(frozenset(working), providers=ed.provider_labels(working.values()),
-                                       links=tuple((a, b, False) for a, b in pairs or ()), links_off=pairs is None))
+                snap = Snapshot(frozenset(working), providers=ed.provider_labels(working.values()),
+                                links=tuple((a, b, False) for a, b in pairs or ()), links_off=pairs is None)
+                if self.hub:
+                    snap = replace(snap, rev=self.hub.source_ok(_visual(snap)))
+                self.slot.put(snap)
         except eo.SourceUnavailable:
+            self._invalidate()
             self.fails += 1
             self.slot.put(Snapshot(frozenset(), "FONTE INDISPONÍVEL: dados anteriores ocultados"))
         except PermissionError:
+            self._invalidate()
             self.slot.put(Snapshot(frozenset(), fatal=3, message="recusado: caminho do banco do OpenBot sem os controles exigidos."))
             return False
         except eo.SourceError as e:
+            self._invalidate()
             self.slot.put(Snapshot(frozenset(), fatal=5, message="erro: %s." % e))
             return False
         return True
+
+    def _invalidate(self) -> None:
+        if self.hub:
+            self.hub.invalidate()
 
     def delay(self) -> float:
         return self.interval if not self.fails else min(ed.BACKOFF_MAX_S, self.interval * 2 ** self.fails)
@@ -95,6 +109,28 @@ class Acquirer(threading.Thread):
             if not self.step():
                 return
             self.stop_event.wait(self.delay())
+
+
+def _visual(snap: Snapshot):
+    """O que muda o desenho: mesma comparação no laço de quadros e na validade da captura."""
+    return snap.working, snap.banner, snap.providers, snap.links, snap.links_off
+
+
+def _start_capture(args, err, clock):
+    """Captura opt-in (--capture). Qualquer falha desliga só a captura; a tela segue normalmente."""
+    if not getattr(args, "capture", False):
+        return None, None
+    try:
+        hub = ec.Hub(clock, flip=args.flip)
+        server = ec.Server(hub, getattr(args, "capture_root", None) or ec.default_root())
+        server.start()
+    except ec.CaptureError as e:
+        print("captura desativada: %s." % e, file=err)
+        return None, None
+    except Exception:  # noqa: BLE001
+        print("captura desativada: não foi possível abrir o serviço local.", file=err)
+        return None, None
+    return hub, server
 
 
 def _pct(values: List[float], p: float) -> Optional[float]:
@@ -197,10 +233,12 @@ def run(args, err, ombro=None, clock: Callable[[], float] = time.monotonic,
     pace = pace or stop.wait
     period = 1.0 / args.fps
     slot = Latest()
-    acquirer = Acquirer(cid, ids, gen0, args.interval, slot, stop, read=read, clock=clock)
+    hub, server = _start_capture(args, err, clock)
+    acquirer = Acquirer(cid, ids, gen0, args.interval, slot, stop, read=read, clock=clock,
+                        **({"hub": hub} if hub else {}))
     metrics = Metrics(clock, (lambda line: print(line, file=err)) if getattr(args, "metrics", False) else None)
     mascots, geom = em.build(ids, lead)
-    code, applied, sent = 0, None, None
+    code, applied, sent, sent_rev = 0, None, None, 0
     view = None
     acquirer.start()
     try:
@@ -215,7 +253,7 @@ def run(args, err, ombro=None, clock: Callable[[], float] = time.monotonic,
                 code = snap.fatal
                 break
             now = clock()
-            current = (snap.working, snap.banner, snap.providers, snap.links, snap.links_off)
+            current = _visual(snap)
             if current != applied:                 # retrato diferente: só aí as transições chegam aos Animadores
                 for aid, mascot in zip(ids, mascots):
                     mascot.set_working(aid in snap.working and not snap.banner, now)
@@ -224,14 +262,19 @@ def run(args, err, ombro=None, clock: Callable[[], float] = time.monotonic,
                 if applied is not None:
                     metrics.change()
                 applied = current
-            if any(m.working for m in mascots) or view.links or sent != current:   # animado, ou estático ainda não enviado
+            # animado, estático ainda não enviado, ou (com captura) revisão nova após uma interrupção que o laço não viu
+            if any(m.working for m in mascots) or view.links or sent != current or sent_rev != snap.rev:
                 t0 = time.perf_counter()
                 img = ed.to_native(ed.render_mascot_view(view, mascots, geom, now), args.flip)
+                copy = img.copy() if hub and not snap.banner else None        # banner nunca é capturável
+                rendered = ec.utc_now() if copy is not None else ""
                 t1 = time.perf_counter()
                 tela.enviar_imagem(img)
                 t2 = time.perf_counter()
                 metrics.frame((t1 - t0) * 1000, (t2 - t1) * 1000)
-                sent = current
+                if copy is not None:
+                    hub.publish(copy, snap.rev, metrics.accepted, rendered)
+                sent, sent_rev = current, snap.rev
             deadline += period
             late = clock()
             if deadline <= late:                   # prazo vencido: descarta (nunca acumula quadros atrasados)
@@ -246,6 +289,8 @@ def run(args, err, ombro=None, clock: Callable[[], float] = time.monotonic,
         print("falha na tela USB: desconectada ou recusou o envio; reconecte e reinicie manualmente.", file=err)
         code = 7
     finally:
+        if hub:
+            hub.close()
         stop.set()
         acquirer.join(timeout=3)
         try:   # o último quadro não pode parecer atual depois que o Echo sai
@@ -257,5 +302,7 @@ def run(args, err, ombro=None, clock: Callable[[], float] = time.monotonic,
         except BaseException:  # noqa: BLE001 - arrumação; a liberação abaixo é o que importa
             pass
         tela.fechar()
+        if server:
+            server.close()
         print("métricas: " + json.dumps(metrics.summary(acquirer.starts), ensure_ascii=False), file=err)
     return code

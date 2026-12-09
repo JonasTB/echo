@@ -461,11 +461,15 @@ def main(argv: Optional[List[str]] = None, out=None, err=None, ombro=None, sleep
     p.add_argument("--fps", type=int, choices=(10, 15), default=15, help="(com --mascots) quadros por segundo; padrão 15")
     p.add_argument("--at", type=float, default=0.0, help="(prévia com --mascots) instante da animação em segundos")
     p.add_argument("--metrics", action="store_true", help="(com --usb --mascots) imprime métricas agregadas a cada 5 s")
+    p.add_argument("--capture", action="store_true",
+                   help="(com --usb --mascots) atende o echoctl por socket Unix privado; PNG só sob demanda")
     args = p.parse_args(argv)
     if Image is None:
         p.error("falta o Pillow (pip install pillow)")
     if not args.mascots and (args.fps != 15 or args.at or args.metrics):
         p.error("--fps, --at e --metrics só valem com --mascots")
+    if args.capture and not (args.usb and args.mascots):
+        p.error("--capture só vale com --usb --mascots")
     if args.mascots:
         import echo_mascots
         if not echo_mascots.available():
