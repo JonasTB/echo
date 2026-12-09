@@ -395,10 +395,35 @@ Q_ROSTER_ACTIVE = ("SELECT th.agent_id, t.turn_id, ps.provider FROM projection_t
                    "WHERE t.status = 'running' LIMIT 257")
 
 
+# Cor do perfil (só renderização): `avatarColor` (#rrggbb minúsculo estrito) > `avatarHue` oficial (OpenBot 0.86.1) > paleta
+# determinística do Echo. Só os dois escalares são extraídos de agent_json; nada é exportado, persistido ou registrado.
+AVATAR_HUE_HEX = {0: "#e8483f", 30: "#f08a24", 55: "#f0b429", 100: "#8ece34", 150: "#3ecf8e",
+                  185: "#2fbfa0", 215: "#3b93f0", 245: "#5d67ee", 280: "#8b5cf6", 320: "#e152b0"}
+_HEX = re.compile(r"#[0-9a-f]{6}")
+Q_AGENTS = ("SELECT agent_id, CASE WHEN json_valid(agent_json) THEN json_extract(agent_json, '$.name') END, model, typeof(model), "
+            "CASE WHEN json_valid(agent_json) THEN json_type(agent_json, '$.avatarColor') END, "
+            "CASE WHEN json_valid(agent_json) AND json_type(agent_json, '$.avatarColor') = 'text' "
+            "THEN substr(json_extract(agent_json, '$.avatarColor'), 1, 16) END, "
+            "CASE WHEN json_valid(agent_json) THEN json_type(agent_json, '$.avatarHue') END, "
+            "CASE WHEN json_valid(agent_json) AND json_type(agent_json, '$.avatarHue') = 'integer' "
+            "THEN json_extract(agent_json, '$.avatarHue') END "
+            "FROM projection_agents WHERE agent_id IN (%s)")
+
+
+def resolve_avatar_color(ctype: object, color: object, htype: object, hue: object) -> Optional[str]:
+    """'#rrggbb' do perfil ou None (usa a paleta do Echo). Tipo errado (booleano, real, texto no hue...) ou valor fora da
+    tabela oficial nunca gera erro: cai para o próximo critério."""
+    if ctype == "text" and isinstance(color, str) and _HEX.fullmatch(color):
+        return color
+    if htype == "integer" and type(hue) is int:
+        return AVATAR_HUE_HEX.get(hue)
+    return None
+
+
 def _roster_query(selector: Tuple[str, str]):
     """Composição declarada do canal (members[].agentId), na mesma transação curta de leitura.
 
-    Devolve (nome do canal, líder consistente ou None, [(agent_id, nome, modelo, provedor efetivo, estado)]).
+    Devolve (nome do canal, líder consistente ou None, [(agent_id, nome, modelo, provedor efetivo, estado, cor do perfil ou None)]).
     Só escalares mínimos; qualquer dado inválido é SourceError, sem roster parcial.
     """
     def run(conn: sqlite3.Connection, check: Callable[[], None]):
@@ -431,12 +456,10 @@ def _roster_query(selector: Tuple[str, str]):
             agents: Dict[str, tuple] = {}
             if ids:
                 marks = ",".join("?" * len(ids))
-                for aid, aname, model, mt in conn.execute(
-                        "SELECT agent_id, CASE WHEN json_valid(agent_json) THEN json_extract(agent_json, '$.name') END, "
-                        "model, typeof(model) FROM projection_agents WHERE agent_id IN (%s)" % marks, ids):
+                for aid, aname, model, mt, ct, color, ht, hue in conn.execute(Q_AGENTS % marks, ids):
                     if aid in agents or mt not in ("text", "null"):
                         raise SourceError("evidência incoerente: agente duplicado ou modelo inválido")
-                    agents[aid] = (aname, model)
+                    agents[aid] = (aname, model, resolve_avatar_color(ct, color, ht, hue))
             if set(agents) != set(ids):
                 raise SourceError("evidência incoerente: membro sem agente correspondente")
             active = conn.execute(Q_ROSTER_ACTIVE, (cid,)).fetchall()
@@ -447,7 +470,7 @@ def _roster_query(selector: Tuple[str, str]):
         members = []
         for aid in ids:
             members.append((aid, _sanitize(agents[aid][0]), _sanitize(agents[aid][1]), working.get(aid, "UNKNOWN"),
-                            WORKING if aid in working else UNKNOWN))
+                            WORKING if aid in working else UNKNOWN, agents[aid][2]))
         return _sanitize(name), (lead if ltype == "text" and lead in set(ids) else None), members
     return run
 
@@ -585,7 +608,7 @@ def _run_roster(out, selector: Tuple[str, str]) -> int:
     salt = secrets.token_bytes(16)
     names = [m[1] for m in members]
     print("canal  %s  membros=%d  lider=%s" % (channel, len(members), "consistente" if lead else "UNKNOWN"), file=out)
-    for aid, name, model, effective, state in members:
+    for aid, name, model, effective, state, _ in members:
         label = "ag-" + hashlib.sha256(salt + aid.encode()).hexdigest()[:6]
         dup = " (nome duplicado)" if names.count(name) > 1 else ""
         print("membro  %s  nome=%s%s  modelo=%s  provedor_configurado=UNKNOWN  provedor_efetivo=%s  estado=%s%s"

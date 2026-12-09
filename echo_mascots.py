@@ -58,16 +58,23 @@ def _color(shape: str, cycle: int) -> RGB:
     return int(r * 255), int(g * 255), int(b * 255)
 
 
-def assign(ids: List[str]) -> Dict[str, Tuple[str, RGB]]:
+def hex_rgb(value: str) -> RGB:
+    """'#rrggbb' (já validado pelo observador) -> (r, g, b)."""
+    return int(value[1:3], 16), int(value[3:5], 16), int(value[5:7], 16)
+
+
+def assign(ids: List[str], colors: Optional[Dict[str, str]] = None) -> Dict[str, Tuple[str, RGB]]:
     """ID interno -> (forma, cor), determinístico e independente da ordem de entrada.
 
+    `colors` (ID -> '#rrggbb' do perfil, já resolvido e validado) só troca a COR; a forma segue o hash do ID.
     Ordena os IDs por hash e distribui as 12 formas em sequência: até 12 agentes, formas todas distintas; acima disso,
     reuso controlado (o mesmo número de repetições para cada forma, +-1) com outro matiz. O ID nunca sai daqui."""
     shapes = shape_ids()
     out = {}
     for rank, ident in enumerate(sorted(ids, key=lambda i: _digest("echo-avatar", i))):
         shape = shapes[rank % len(shapes)]
-        out[ident] = (shape, _color(shape, rank // len(shapes)))
+        own = (colors or {}).get(ident)
+        out[ident] = (shape, hex_rgb(own) if own else _color(shape, rank // len(shapes)))
     return out
 
 
@@ -109,23 +116,26 @@ def mascot_size(h: int) -> Tuple[int, int]:
 
 
 # ---------------------------------------------------------------- Mission Control orbital: líder no eixo, demais em órbita
-AREA_TOP, AREA_BOTTOM = 118, 486                  # área orbital (canal e cabeçalho acima; faixa de comunicação abaixo)
-STRIP = Box(MARGIN - 8, 494, W - 2 * (MARGIN - 8), 42)          # comunicação e delegação (futuro)
-FOOTER = Box(MARGIN - 8, 586, W - 2 * (MARGIN - 8), 112)        # consumo dos provedores; altura fixa
+# CP 011: escala +10% aprovada em 1280x720 (margens, anéis, rótulos e faixas; mesma composição orbital).
+ORBIT_MARGIN = 24                                 # margem lateral da órbita (a grade de fallback segue em MARGIN)
+AREA_TOP, AREA_BOTTOM = 102, 536                  # área orbital (canal e cabeçalho acima; faixa de comunicação abaixo)
+STRIP = Box(ORBIT_MARGIN, 544, W - 2 * ORBIT_MARGIN, 40)        # comunicação e delegação (futuro)
+FOOTER = Box(ORBIT_MARGIN, 622, W - 2 * ORBIT_MARGIN, 88)       # consumo dos provedores (+6 px do protótipo); altura fixa
 ORBIT_MAX = 7                                     # satélites na órbita; acima disso, a grade existente
-LEAD_R, SAT_R = 70, 58                            # raio dos anéis (satélite ~+16% sobre a prévia r2 aprovada, de 50)
-LEAD_MASCOT_H, SAT_MASCOT_H = 116, 96             # camada do Animador; extras (engrenagem, linhas) ficam dentro do anel
-LABEL_W, NAME_H, STATE_H, LABEL_GAP = 150, 24, 18, 6
-ORBIT_CX, SLOT_CY, SLOT_RX, SLOT_RY = W // 2, 304, 530, 76
+LEAD_R, SAT_R = 77, 64                            # raio dos anéis (+10% sobre o CP 010-B)
+LEAD_MASCOT_H, SAT_MASCOT_H = 128, 106            # camada do Animador; extras (engrenagem, linhas) ficam dentro do anel
+LABEL_W, NAME_H, STATE_H, LABEL_GAP = 166, 25, 19, 6
+LEAD_PAD = 16                                     # espaço acima do anel do líder para a etiqueta LÍDER
+ORBIT_CX, SLOT_CY, SLOT_RX, SLOT_RY = W // 2, 326, 552, 94
 # posições dos satélites: deslocamento horizontal em relação ao eixo e metade da órbita (u = acima, l = abaixo)
 _SLOTS = {
     1: ((0, "l"),),
-    2: ((-300, "l"), (300, "l")),
-    3: ((-380, "l"), (0, "l"), (380, "l")),
-    4: ((-450, "u"), (-200, "l"), (200, "l"), (450, "u")),
-    5: ((-480, "u"), (-290, "l"), (0, "l"), (290, "l"), (480, "u")),
-    6: ((-500, "u"), (-330, "l"), (-165, "l"), (165, "l"), (330, "l"), (500, "u")),
-    7: ((-510, "u"), (-340, "l"), (-170, "l"), (0, "l"), (170, "l"), (340, "l"), (510, "u")),
+    2: ((-316, "l"), (316, "l")),
+    3: ((-400, "l"), (0, "l"), (400, "l")),
+    4: ((-472, "u"), (-212, "l"), (212, "l"), (472, "u")),
+    5: ((-504, "u"), (-302, "l"), (0, "l"), (302, "l"), (504, "u")),
+    6: ((-532, "u"), (-354, "l"), (-177, "l"), (177, "l"), (354, "l"), (532, "u")),   # 177 e 532 (protótipo: 172 e 520): folga >= 11 px
+    7: ((-532, "u"), (-354, "l"), (-177, "l"), (0, "l"), (177, "l"), (354, "l"), (532, "u")),
 }
 
 
@@ -141,7 +151,7 @@ def _footprint(cx: int, cy: int, r: int) -> Box:
 def orbit_fits(g: Geometry) -> bool:
     """Confere, antes de usar a órbita: tudo dentro da área, sem sobreposição e com mascote e texto de tamanho útil."""
     boxes = list(g.tiles) + ([g.lead] if g.lead else [])
-    inside = all(MARGIN <= b.x and b.x + b.w <= W - MARGIN and AREA_TOP <= b.y and b.y + b.h <= AREA_BOTTOM for b in boxes)
+    inside = all(ORBIT_MARGIN <= b.x and b.x + b.w <= W - ORBIT_MARGIN and AREA_TOP <= b.y and b.y + b.h <= AREA_BOTTOM for b in boxes)
     apart = all(not _overlap(a, b) for i, a in enumerate(boxes) for b in boxes[i + 1:])
     useful = all(m[1] <= 2 * r for m, r in [(g.tile_mascot, SAT_R), (g.lead_mascot, LEAD_R)]) and g.tile_mascot[1] >= 48
     strips = g.strip and g.footer and not any(_overlap(b, s) for b in boxes for s in (g.strip, g.footer)) \
@@ -153,7 +163,7 @@ def _orbit(n_rest: int, has_lead: bool) -> Optional[Geometry]:
     """Líder (se houver) no eixo central e até 7 agentes em órbita; sem líder o eixo fica vazio. None se não couber."""
     if n_rest > ORBIT_MAX or not (n_rest or has_lead):
         return None
-    lead_ring = (ORBIT_CX, AREA_TOP + 12 + LEAD_R, LEAD_R)       # sobra espaço acima para a etiqueta LÍDER
+    lead_ring = (ORBIT_CX, AREA_TOP + LEAD_PAD + LEAD_R, LEAD_R)
     lead = _footprint(*lead_ring) if has_lead else None
     rings = []
     for dx, half in _SLOTS.get(n_rest, ()):
@@ -165,7 +175,7 @@ def _orbit(n_rest: int, has_lead: bool) -> Optional[Geometry]:
     return g if orbit_fits(g) else None
 
 
-FOOTER_GAP, MIN_PROVIDER_W, WIDE_MAX = 10, 180, 3
+FOOTER_GAP, MIN_PROVIDER_W, WIDE_MAX, MAX_PROVIDER_ROWS = 10, 180, 3, 3   # rodapé de 88 px: no máximo 3 linhas de >= 22 px
 
 
 def provider_slots(n: int, box: Box = FOOTER) -> List[Tuple[Box, str]]:
@@ -177,7 +187,7 @@ def provider_slots(n: int, box: Box = FOOTER) -> List[Tuple[Box, str]]:
         per_row, rows, mode, cap_h = n, 1, "wide", 72
     else:
         per_row, rows, mode, cap_h = n, 1, "compact", 56
-        while (box.w - FOOTER_GAP * (per_row - 1)) // per_row < MIN_PROVIDER_W and per_row > 1:
+        while (box.w - FOOTER_GAP * (per_row - 1)) // per_row < MIN_PROVIDER_W and per_row > 1 and rows < MAX_PROVIDER_ROWS:
             rows += 1
             per_row = math.ceil(n / rows)
     w = min(392 if mode == "wide" else box.w, (box.w - FOOTER_GAP * (per_row - 1)) // per_row)
@@ -246,9 +256,9 @@ class Mascot:
         return self.anim.camada(now) if self.working else self._still
 
 
-def build(ids: List[str], lead_id: Optional[str]) -> Tuple[List[Mascot], Geometry]:
+def build(ids: List[str], lead_id: Optional[str], colors: Optional[Dict[str, str]] = None) -> Tuple[List[Mascot], Geometry]:
     """Um Mascot por membro (na ordem de `ids`) e a geometria do quadro; criados uma vez, vivem até o fim da execução."""
-    assigned = assign(ids)
+    assigned = assign(ids, colors)
     geom = geometry(len([i for i in ids if i != lead_id]), lead_id in ids)
     mascots = [Mascot(*assigned[i], geom.lead_mascot if i == lead_id else geom.tile_mascot, phase_of(i)) for i in ids]
     return mascots, geom

@@ -76,19 +76,32 @@ def provider_labels(values) -> Tuple[str, ...]:
     return tuple(sorted({PROVIDER_NAMES[v] for v in values if v in PROVIDER_NAMES}))
 
 
+# Nomes compactos de apresentação (CP 011): correspondência EXATA com o nome cadastrado; só exibição, sem alias dinâmico.
+# Qualquer outro nome segue como está. O mapeamento vem ANTES da detecção de homônimos (colisões ganham o sufixo i/n).
+DISPLAY_NAMES = {"Engineering Maestro": "Maestro", "Senior Developer / Builder": "Builder",
+                 "Senior Code Reviewer": "Reviewer", "Research & Benchmark Engineer": "Research",
+                 "Knowledge Manager": "Knowledge", "Visual Designer": "Designer"}
+
+
+def display_name(name: str) -> str:
+    """Único ponto de resolução do nome exibido (órbita, rótulo e faixa de associações)."""
+    return DISPLAY_NAMES.get(name, name)
+
+
 def build_view(channel: str, lead_id: Optional[str], members: List[tuple], working: Optional[Dict[str, str]],
                banner: Optional[str] = None, links: tuple = (), providers: Optional[Tuple[str, ...]] = None,
                tag: Optional[str] = None, links_off: bool = False) -> View:
     """members: (agent_id, nome, ...) da composição; working: agent_id -> provedor efetivo (None = sem atividade válida).
     links: (id origem, id destino, direcional) com evidência real; providers: já normalizados (senão vêm de `working`)."""
-    names = [m[1] for m in members]
+    names = [display_name(m[1]) for m in members]
     seen: Dict[str, int] = {}
     out = []
     for m in members:
-        seen[m[1]] = seen.get(m[1], 0) + 1
-        dup = (seen[m[1]], names.count(m[1])) if names.count(m[1]) > 1 else None
+        shown = names[len(out)]
+        seen[shown] = seen.get(shown, 0) + 1
+        dup = (seen[shown], names.count(shown)) if names.count(shown) > 1 else None
         state = None if working is None or banner else (eo.WORKING if m[0] in working else eo.UNKNOWN)
-        out.append(Member(m[1], m[0] == lead_id, state, dup))
+        out.append(Member(shown, m[0] == lead_id, state, dup))
     if banner or working is None:
         providers = ()
     elif providers is None:

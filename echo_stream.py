@@ -237,7 +237,8 @@ def run(args, err, ombro=None, clock: Callable[[], float] = time.monotonic,
     acquirer = Acquirer(cid, ids, gen0, args.interval, slot, stop, read=read, clock=clock,
                         **({"hub": hub} if hub else {}))
     metrics = Metrics(clock, (lambda line: print(line, file=err)) if getattr(args, "metrics", False) else None)
-    mascots, geom = em.build(ids, lead)
+    colors = {m[0]: m[5] for m in members if len(m) > 5 and m[5]}      # cor do perfil, lida uma vez na composição
+    mascots, geom = em.build(ids, lead, colors) if colors else em.build(ids, lead)
     code, applied, sent, sent_rev = 0, None, None, 0
     view = None
     acquirer.start()

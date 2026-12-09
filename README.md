@@ -223,3 +223,24 @@ VENV/bin/python -B tests/bench_capture.py                      # pareado, cerca 
 `--sem-bind` roda o código do `echoctl` no próprio processo, por socketpair: não prova o socket.
 
 Avisos de terceiros em `THIRD_PARTY_NOTICES.md`.
+
+## CP 011 r2: escala +10%, nomes compactos, cor do perfil, UNKNOWN
+
+- **Geometria +10%** (1280×720): anéis 2 px, ligações neutras 2,2 px, faixa 16 pt, nomes 15–21 pt, rodapé +6 px
+  em relação ao protótipo (área de uso/quota preservada). Constantes em `echo_mascots.py` e `echo_orbit.py`.
+  Com 6 satélites os encaixes laterais ficam em ±177/354/532 para manter folga ≥ 11 px entre pegadas.
+  O rodapé compacto limita-se a 3 linhas (acima de 18 provedores as colunas ficam < 180 px).
+- **Nomes compactos** (só exibição, `echo_demo.display_name`): Engineering Maestro→Maestro, Senior Developer / Builder→Builder,
+  Senior Code Reviewer→Reviewer, Research & Benchmark Engineer→Research, Knowledge Manager→Knowledge, Visual Designer→Designer.
+  Colisões após o mapeamento recebem o sufixo estável `(i/n)` na órbita, na faixa e no fallback.
+- **Cor do perfil**: `echo_observer` lê só `avatarColor`/`avatarHue` dos IDs pré-selecionados, uma vez por sessão
+  (mesma consulta guardada somente leitura, verificação de geração), fora do polling de 1 s. Precedência: `avatarColor`
+  hex minúsculo estrito `#rrggbb` > `avatarHue` inteiro da tabela oficial (0,30,55,100,150,185,215,245,280,320) >
+  paleta determinística. Tipos malformados (booleano, real, texto) são rejeitados. Nada é exportado, persistido ou registrado.
+  A forma continua pelo hash do ID; a cor do perfil só substitui a cor.
+- **UNKNOWN**: anel e rótulo neutros e estáticos, com contraste maior que o anterior e distinto de WORKING.
+- **Testes**: `tests/test_echo_cp011.py` (novo) + ampliações em `test_echo_observer.py`; ajustes em `test_echo_mascots.py`
+  apenas para as constantes aprovadas (margem, rodapé 88 px, linhas do rodapé).
+- **Benchmark pareado** (base × candidata, sem/com captura, 3×60 s, ordem alternada, régua ≤ 1,25, medianas):
+  `python -B tests/bench_cp011.py --base DIR_BASE --candidata DIR_CANDIDATA` (sem `--sem-bind` usa o socket Unix real;
+  `--sem-bind` = socketpair, resultado PARCIAL). Saída 0 OK, 1 falhou, 3 inconclusivo.

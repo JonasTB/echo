@@ -71,7 +71,8 @@ class Assignment(unittest.TestCase):
                 boxes = list(g.tiles) + ([g.lead] if g.lead else [])
                 top, bottom = (em.AREA_TOP, em.AREA_BOTTOM) if g.layout == "orbit" else (em.TOP, em.BOTTOM)
                 for b in boxes:
-                    self.assertTrue(40 <= b.x and b.x + b.w <= 1280 - 40 and top <= b.y and b.y + b.h <= bottom, (n, lead))
+                    margin = em.ORBIT_MARGIN if g.layout == "orbit" else 40      # CP 011: órbita +10% usa margem de 24 px
+                    self.assertTrue(margin <= b.x and b.x + b.w <= 1280 - margin and top <= b.y and b.y + b.h <= bottom, (n, lead))
                 for i, a in enumerate(boxes):
                     for b in boxes[i + 1:]:
                         self.assertTrue(a.x + a.w <= b.x or b.x + b.w <= a.x or a.y + a.h <= b.y or b.y + b.h <= a.y)
@@ -228,7 +229,7 @@ class OrbitGeometry(unittest.TestCase):
                 self.assertTrue(em.orbit_fits(g), (n, lead))
                 boxes = boxes_of(g)
                 for b in boxes:
-                    self.assertTrue(40 <= b.x and b.x + b.w <= 1240 and em.AREA_TOP <= b.y and b.y + b.h <= em.AREA_BOTTOM, (n, lead, b))
+                    self.assertTrue(em.ORBIT_MARGIN <= b.x and b.x + b.w <= 1280 - em.ORBIT_MARGIN and em.AREA_TOP <= b.y and b.y + b.h <= em.AREA_BOTTOM, (n, lead, b))
                     self.assertFalse(overlap(b, g.strip) or overlap(b, g.footer))
                 for i, a in enumerate(boxes):
                     self.assertFalse(any(overlap(a, b) for b in boxes[i + 1:]), (n, lead))
@@ -238,7 +239,7 @@ class OrbitGeometry(unittest.TestCase):
                 self.assertLessEqual(g.tile_mascot[1], 2 * em.SAT_R)                    # camada e extras cabem no anel
                 self.assertLessEqual(g.lead_mascot[1], 2 * em.LEAD_R)
                 self.assertEqual((g.footer, g.strip), (em.FOOTER, em.STRIP))
-                self.assertEqual(em.FOOTER.h, 112)                                      # rodapé de altura fixa
+                self.assertEqual(em.FOOTER.h, 88)                                       # rodapé de altura fixa
                 self.assertFalse(overlap(g.strip, g.footer))
 
     def test_rings_are_about_15_percent_larger_than_the_approved_preview_and_text_still_fits(self):
@@ -297,12 +298,13 @@ class OrbitGeometry(unittest.TestCase):
                 self.assertFalse(any(overlap(a, c) for c in boxes[i + 1:]), n)
             if n:
                 rows = len({b.y for b in boxes})
-                self.assertEqual(rows, max(1, math.ceil(n / 6)), n)                         # uma linha enquanto couber
+                self.assertEqual(rows, min(em.MAX_PROVIDER_ROWS, max(1, math.ceil(n / 6))), n)   # uma linha enquanto couber
                 self.assertTrue(all(m == ("wide" if n <= 3 else "compact") for _, m in slots))
                 if n <= 3:
                     self.assertTrue(all(b.w <= 392 for b in boxes))
                 else:
-                    self.assertTrue(all(b.w >= em.MIN_PROVIDER_W for b in boxes), n)
+                    if n <= 6 * em.MAX_PROVIDER_ROWS:                                      # acima disso (rodapé de 88 px) os retângulos estreitam
+                        self.assertTrue(all(b.w >= em.MIN_PROVIDER_W for b in boxes), n)
 
     def test_provider_labels_are_deduplicated_known_only_and_stable(self):
         self.assertEqual(ed.provider_labels(["codex", "codex", "claude", "UNKNOWN", "x", "gemini/antigravity"]),
@@ -405,9 +407,9 @@ class ConstellationRender(unittest.TestCase):
     def test_no_card_rectangles_around_agents_only_free_mascots_with_rings(self):
         view, mascots, geom, img, _ = self.render(members_of(6), "id00", ["id00", "id02"])
         for box in boxes_of(geom):
-            colours = {c for _, c in img.crop((box.x, box.y, box.x + box.w, box.y + box.h)).getcolors(1 << 20)}
-            self.assertNotIn(ed.CARD, colours)
-            self.assertNotIn((23, 26, 37), colours)                                       # nem o cinza dos painéis das faixas
+            counts = {c: n for n, c in img.crop((box.x, box.y, box.x + box.w, box.y + box.h)).getcolors(1 << 20)}
+            self.assertNotIn(ed.CARD, counts)
+            self.assertLess(counts.get((23, 26, 37), 0), 20)                              # nem o cinza dos painéis das faixas (um painel teria milhares de pixels; 1 px de suavização pode coincidir)
 
     def test_homonyms_are_marked_and_long_names_shrink_then_get_an_ellipsis_inside_the_label_width(self):
         members = [("id00", "Maestro"), ("id01", "Maestro"), ("id02", "Builder"),

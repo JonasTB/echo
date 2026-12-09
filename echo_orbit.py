@@ -22,9 +22,16 @@ DASH, SOLID = (54, 55, 75), (38, 41, 56)
 TEXT, MUTED, FAINT = (244, 244, 245), (161, 161, 170), (113, 113, 122)
 GREEN, VIOLET, VIOLET_LIGHT, MAGENTA = (52, 211, 153), (167, 139, 250), (196, 181, 253), (232, 121, 249)
 GOLD_RING, ALERT, DIM_RING = (245, 183, 49), (190, 45, 45), (78, 80, 92)
+# UNKNOWN neutro (CP 011): mais contraste que o FAINT do CP 010-B (113,113,122) contra o fundo, sem cor de WORKING
+UNKNOWN_RING, UNKNOWN_TEXT, UNKNOWN_RING_A = (148, 150, 164), (170, 172, 184), 200
 SS = 4
 MAX_LINKS = 4                       # conexões simultâneas desenhadas (legibilidade)
-ORBIT_CY = 292
+ORBIT_CY = 312                      # centro e semieixos da órbita (escala +10%)
+ORBIT_OUTER, ORBIT_INNER = (560, 122), (344, 76)
+BAR = (24, 54, 40)                  # faixa do canal: x, y, altura
+RING_W, LINK_MAIN_W, LINK_GLOW_W = 2, 2.2, 7.0
+NAME_PT = (21, 15)                  # nome do agente: maior e menor corpo
+STATE_PT, STRIP_PT = 15, 16
 _resample = getattr(Image, "Resampling", Image).LANCZOS
 
 
@@ -43,7 +50,7 @@ def _background(banner: bool):
     layer = Image.new("RGB", (W * s, (bottom - top) * s), BG)
     pen = ImageDraw.Draw(layer)
     cx, cy = em.ORBIT_CX * s, (ORBIT_CY - top) * s
-    rx, ry, drawn, dash = 540 * s, 108 * s, 0.0, 14 * s       # órbita externa tracejada
+    rx, ry, drawn, dash = ORBIT_OUTER[0] * s, ORBIT_OUTER[1] * s, 0.0, 14 * s       # órbita externa tracejada
     last, on = (cx + rx, cy), True
     steps = 720
     for i in range(1, steps + 1):
@@ -55,11 +62,13 @@ def _background(banner: bool):
         if drawn >= dash:
             drawn, on = 0.0, not on
         last = p
-    pen.ellipse((cx - 330 * s, cy - 68 * s, cx + 330 * s, cy + 68 * s), outline=SOLID, width=s)   # órbita interna
+    ix, iy = ORBIT_INNER[0] * s, ORBIT_INNER[1] * s
+    pen.ellipse((cx - ix, cy - iy, cx + ix, cy + iy), outline=SOLID, width=s)   # órbita interna
     img.paste(layer.resize((W, bottom - top), _resample), (0, top))
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle((32, 66, 1248, 110), radius=9, fill=PANEL)
-    d.ellipse((44, 82, 56, 94), fill=MAGENTA)
+    bx, by, bh = BAR
+    d.rounded_rectangle((bx, by, W - bx, by + bh), radius=9, fill=PANEL)
+    d.ellipse((bx + 12, by + (bh - 12) // 2, bx + 24, by + (bh - 12) // 2 + 12), fill=MAGENTA)
     s_ = em.STRIP
     d.rounded_rectangle((s_.x, s_.y, s_.x + s_.w, s_.y + s_.h), radius=9, fill=ALERT if banner else PANEL)
     return img
@@ -76,7 +85,7 @@ def _ring_tile(r: int, stroke: tuple, stroke_a: int, fill: tuple, fill_a: int, w
     return big.resize((size, size), _resample)
 
 
-def _paste_ring(img, cx: int, cy: int, r: int, stroke, stroke_a, fill, fill_a, width: int = 2) -> None:
+def _paste_ring(img, cx: int, cy: int, r: int, stroke, stroke_a, fill, fill_a, width: int = RING_W) -> None:
     tile = _ring_tile(r, tuple(stroke), stroke_a, tuple(fill), fill_a, width)
     img.paste(tile, (cx - tile.width // 2, cy - tile.height // 2), tile)
 
@@ -86,8 +95,8 @@ def _centered(d, cx: int, y: int, text: str, font, fill) -> None:
 
 
 def _name_line(d, member):
-    """Nome (com a marca de homônimo) no maior corpo, entre 20 e 15, em que cabe inteiro na largura do rótulo."""
-    for size in range(20, 14, -1):
+    """Nome (com a marca de homônimo) no maior corpo, entre 21 e 15, em que cabe inteiro na largura do rótulo."""
+    for size in range(NAME_PT[0], NAME_PT[1] - 1, -1):
         font = ed._font_bold(size)
         text = ed._label(member, d, font, em.LABEL_W)
         if text.startswith(member.name) and "..." not in text:
@@ -101,7 +110,7 @@ def _short(d, member) -> str:
 
 # ---------------------------------------------------------------- ligações (camada dinâmica; só com evidência)
 LINK_CLEAR = 12        # folga entre o traço (halo + pulso) e anéis/textos de terceiros
-LINK_Y = (116, 486)    # faixa vertical livre para o traço (abaixo da faixa do canal, acima da faixa de comunicação)
+LINK_Y = (100, 536)    # faixa vertical livre para o traço (abaixo da faixa do canal, acima da faixa de comunicação)
 _BEND = (0.0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.7, -1.7, 2.2, -2.2)   # saídas do anel, em rad, a partir da direção direta
 
 
@@ -133,7 +142,7 @@ def _blocked(pts, centers, halves, ends) -> bool:
             if (cx - halves[i] - m <= x <= cx + halves[i] + m and
                     cy + r + em.LABEL_GAP - 1 - m <= y <= cy + r + em.LABEL_GAP + em.NAME_H + em.STATE_H + m):
                 return True
-            if lead and abs(x - cx) < 42 + m and cy - r - 22 - m <= y <= cy - r + m:      # selo LÍDER
+            if lead and abs(x - cx) < 44 + m and cy - r - 23 - m <= y <= cy - r + m:      # selo LÍDER
                 return True
     return False
 
@@ -173,15 +182,15 @@ def routes(links, centers, halves):
 
 
 def _draw_link(img, pts, directed: bool, now: float, k: int) -> None:
-    s, pad = 3, 14
+    s, pad = 3, 16
     x0, y0 = max(0, int(min(p[0] for p in pts)) - pad), max(0, int(min(p[1] for p in pts)) - pad)
     x1, y1 = min(W, int(max(p[0] for p in pts)) + pad), min(H, int(max(p[1] for p in pts)) + pad)
     w, h = x1 - x0, y1 - y0
     layer = Image.new("RGBA", (w * s, h * s), VIOLET + (0,))
     pen = ImageDraw.Draw(layer)
     line = [((x - x0) * s, (y - y0) * s) for x, y in pts]
-    pen.line(line, fill=VIOLET + (40,), width=int(6 * s), joint="curve")      # brilho suave
-    pen.line(line, fill=VIOLET + (150,), width=int(1.5 * s), joint="curve")   # linha fina
+    pen.line(line, fill=VIOLET + (54,), width=round(LINK_GLOW_W * s), joint="curve")      # brilho suave
+    pen.line(line, fill=VIOLET + (188,), width=round(LINK_MAIN_W * s), joint="curve")   # linha fina
     cum = [0.0]
     for u, v in zip(line, line[1:]):
         cum.append(cum[-1] + math.dist(u, v))
@@ -192,8 +201,8 @@ def _draw_link(img, pts, directed: bool, now: float, k: int) -> None:
             i += 1
         f = (target - cum[i - 1]) / max(1e-9, cum[i] - cum[i - 1])
         x, y = line[i - 1][0] + (line[i][0] - line[i - 1][0]) * f, line[i - 1][1] + (line[i][1] - line[i - 1][1]) * f
-        pen.ellipse((x - 6 * s, y - 6 * s, x + 6 * s, y + 6 * s), fill=VIOLET_LIGHT + (55,))
-        pen.ellipse((x - 2.6 * s, y - 2.6 * s, x + 2.6 * s, y + 2.6 * s), fill=VIOLET_LIGHT + (255,))
+        pen.ellipse((x - 6.6 * s, y - 6.6 * s, x + 6.6 * s, y + 6.6 * s), fill=VIOLET_LIGHT + (65,))
+        pen.ellipse((x - 3.0 * s, y - 3.0 * s, x + 3.0 * s, y + 3.0 * s), fill=VIOLET_LIGHT + (255,))
     t = (now * 0.5 + k * 0.27) % 1.0                                    # pulso de fluxo
     dot(t)
     if directed:                                                         # sentido comprovado: A -> B, com ponta em B
@@ -212,7 +221,7 @@ def _draw_link(img, pts, directed: bool, now: float, k: int) -> None:
 # ---------------------------------------------------------------- rodapé de provedores
 def _footer(d, view, geom) -> None:
     box = geom.footer
-    _spaced(d, box.x, box.y - 24, "PROVIDER USAGE", ed._font_bold(12), FAINT)
+    _spaced(d, box.x, box.y - 20, "PROVIDER USAGE", ed._font_bold(12), FAINT)
     if view.banner:
         d.text((box.x + 4, box.y + 8), "Provedores indisponíveis: fonte indisponível", font=ed._font(14), fill=FAINT)
         return
@@ -223,9 +232,9 @@ def _footer(d, view, geom) -> None:
     for name, (b, mode) in zip(view.providers, slots):
         d.rounded_rectangle((b.x, b.y, b.x + b.w - 1, b.y + b.h - 1), radius=8, fill=PANEL)
         if mode == "wide":
-            d.text((b.x + 14, b.y + 12), ed._fit(d, name, ed._font_bold(18), b.w - 28), font=ed._font_bold(18), fill=TEXT)
-            d.ellipse((b.x + 14, b.y + 45, b.x + 22, b.y + 53), outline=FAINT, width=1)
-            d.text((b.x + 30, b.y + 41), "consumo indisponível", font=ed._font(13), fill=FAINT)
+            d.text((b.x + 14, b.y + 11), ed._fit(d, name, ed._font_bold(18), b.w - 28), font=ed._font_bold(18), fill=TEXT)
+            d.ellipse((b.x + 14, b.y + 44, b.x + 22, b.y + 52), outline=FAINT, width=1)
+            d.text((b.x + 30, b.y + 39), "consumo indisponível", font=ed._font(14), fill=FAINT)
         else:
             size = 15 if b.h >= 40 else 13
             mark = int(d.textlength("—", font=ed._font(size)))
@@ -241,24 +250,25 @@ def render(view, mascots: List, geom, now: float):
     img = _background(banner).copy()
     d = ed._Pen(ImageDraw.Draw(img))
     # cabeçalho e faixa do canal
-    d.text((32, 12), "echo.", font=ed._font_bold(36), fill=TEXT)
-    _spaced(d, 32 + int(d.textlength("echo.", font=ed._font_bold(36))) + 16, 31, "MISSION CONTROL", ed._font_bold(13), FAINT, 4)
+    bx, by, bh = BAR
+    d.text((bx, 8), "echo.", font=ed._font_bold(34), fill=TEXT)
+    _spaced(d, bx + int(d.textlength("echo.", font=ed._font_bold(34))) + 14, 26, "MISSION CONTROL", ed._font_bold(13), FAINT, 4)
     if view.tag or banner:
         label, dot = ("SEM FONTE" if banner else view.tag), (ALERT if banner else GREEN)
         font = ed._font_bold(14)
-        x = 1248 - int(d.textlength(label, font=font))
-        d.text((x, 28), label, font=font, fill=dot)
-        d.ellipse((x - 18, 33, x - 10, 41), fill=dot)
+        x = W - bx - int(d.textlength(label, font=font))
+        d.text((x, 23), label, font=font, fill=dot)
+        d.ellipse((x - 18, 28, x - 10, 36), fill=dot)
     working = sum(1 for m in view.members if m.state == "WORKING")
     summary = "%d agente%s" % (len(view.members), "" if len(view.members) == 1 else "s") if banner else \
         "%d WORKING / %d agente%s" % (working, len(view.members), "" if len(view.members) == 1 else "s")
     sfont = ed._font(16)
-    d.text((1232 - int(d.textlength(summary, font=sfont)), 78), summary, font=sfont, fill=MUTED)
-    d.text((66, 75), ed._fit(d, view.channel, ed._font_bold(22), 760), font=ed._font_bold(22), fill=TEXT)
+    d.text((W - bx - 16 - int(d.textlength(summary, font=sfont)), by + (bh - 18) // 2), summary, font=sfont, fill=MUTED)
+    d.text((bx + 34, by + (bh - 24) // 2), ed._fit(d, view.channel, ed._font_bold(21), 760), font=ed._font_bold(21), fill=TEXT)
     # centros (cx, cy, raio) na ordem dos membros
     rest = iter(geom.rings)
     centers = [geom.lead_ring if m.lead else next(rest) for m in view.members]
-    nfont = ed._font(14)
+    nfont = ed._font(STATE_PT)
     lines = [_name_line(d, m) for m in view.members]
     halves = [max(int(d.textlength(t, font=f)), int(d.textlength(m.state or "—", font=nfont))) // 2 + 4
               for m, (t, f) in zip(view.members, lines)]
@@ -270,15 +280,15 @@ def render(view, mascots: List, geom, now: float):
         if banner:
             stroke, sa, fa = DIM_RING, 150, 0
         else:
-            stroke, sa, fa = (GREEN, 160, 20) if working_now else (FAINT, 175, 12)
+            stroke, sa, fa = (GREEN, 175, 22) if working_now else (UNKNOWN_RING, UNKNOWN_RING_A, 14)
         _paste_ring(img, cx, cy, r, stroke, sa, stroke, fa)
         if member.lead:
             _paste_ring(img, cx, cy, r + 6, DIM_RING if banner else GOLD_RING, 150 if banner else 230, GOLD_RING, 0)
-            pill = ed._font_bold(12)
+            pill = ed._font_bold(13)
             pw = int(d.textlength("LÍDER", font=pill)) + 20
-            d.rounded_rectangle((cx - pw // 2, cy - r - 19, cx + pw // 2, cy - r - 3), radius=8, fill=BG,
+            d.rounded_rectangle((cx - pw // 2, cy - r - 20, cx + pw // 2, cy - r - 3), radius=8, fill=BG,
                                 outline=DIM_RING if banner else GOLD_RING, width=1)
-            _centered(d, cx, cy - r - 17, "LÍDER", pill, DIM_RING if banner else GOLD_RING)
+            _centered(d, cx, cy - r - 18, "LÍDER", pill, DIM_RING if banner else GOLD_RING)
         layer = mascot.layer(now)
         img.paste(layer, (cx - layer.width // 2, cy - layer.height // 2), layer)
         text, font = lines[i]
@@ -286,7 +296,7 @@ def render(view, mascots: List, geom, now: float):
         half = halves[i]
         d.rectangle((cx - half, cy + r + em.LABEL_GAP - 1, cx + half, cy + r + em.LABEL_GAP + em.NAME_H + em.STATE_H), fill=BG)
         _centered(d, cx, cy + r + em.LABEL_GAP, text, font, MUTED if banner else TEXT)   # sobre fundo liso: ligação não cobre texto
-        colour = GREEN if working_now else FAINT if member.state or banner else (60, 62, 72)
+        colour = GREEN if working_now else UNKNOWN_TEXT if member.state or banner else (60, 62, 72)
         _centered(d, cx, cy + r + em.LABEL_GAP + em.NAME_H, label, nfont, colour)
     # faixa de associação operacional
     strip = geom.strip
@@ -295,7 +305,7 @@ def render(view, mascots: List, geom, now: float):
                fill=TEXT)
     else:
         names = [_short(d, m) for m in view.members]
-        font, room = ed._font(16), strip.w - 60
+        font, room = ed._font(STRIP_PT), strip.w - 60
         if shown:
             def line(label):
                 return "Associação operacional · " + "   ·   ".join(
@@ -309,7 +319,7 @@ def render(view, mascots: List, geom, now: float):
         else:
             note = "indisponível nesta leitura" if view.links_off else "sem evidência exibível nesta fonte"
             text, dot, colour = "Associação operacional · " + note, FAINT, FAINT
-        d.ellipse((strip.x + 14, strip.y + 17, strip.x + 22, strip.y + 25), fill=dot)
-        d.text((strip.x + 34, strip.y + 11), ed._fit(d, text, font, room), font=font, fill=colour)
+        d.ellipse((strip.x + 14, strip.y + (strip.h - 8) // 2, strip.x + 22, strip.y + (strip.h + 8) // 2), fill=dot)
+        d.text((strip.x + 34, strip.y + (strip.h - STRIP_PT) // 2 - 1), ed._fit(d, text, font, room), font=font, fill=colour)
     _footer(d, view, geom)
     return img

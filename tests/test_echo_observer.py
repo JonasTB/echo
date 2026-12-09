@@ -727,6 +727,71 @@ class OpenBotRoster(Base):
             code = eo.main(["--openbot-roster", *args], out=out)
         return code, out.getvalue(), err.getvalue()
 
+    # ---- CP 011: cor do perfil (só dois escalares; só renderização)
+    def colors(self, profiles):
+        """profiles: {id: JSON do agente (dict ou texto bruto)} -> {id: cor resolvida} lida pela composição."""
+        for aid, doc in profiles.items():
+            self.agent(aid, agent_json=doc if isinstance(doc, str) else json.dumps(doc))
+        self.channel(members=[{"agentId": a} for a in profiles], lead=None)
+        with mock.patch.dict(os.environ, {"HOME": str(self.ob.home)}):
+            _, (_, _, members) = eo._read_openbot(eo._roster_query(("id", "chan-r")))
+        return {m[0]: m[5] for m in members}, members
+
+    def test_profile_color_precedence_valid_hex_then_official_hue_then_none(self):
+        got, members = self.colors({
+            "c1": {"name": "A", "avatarColor": "#0a1b2c", "avatarHue": 150},      # cor válida vence o hue
+            "c2": {"name": "B", "avatarColor": None, "avatarHue": 215},           # hue oficial
+            "c3": {"name": "C", "avatarColor": "#ABCDEF", "avatarHue": 0},        # maiúsculas inválidas: tenta o hue
+            "c4": {"name": "D"},                                                  # ausentes: paleta determinística
+            "c5": {"name": "E", "avatarColor": "#12345", "avatarHue": 7},         # curta + hue fora da tabela
+            "c6": {"name": "F", "avatarColor": 123456, "avatarHue": "150"},       # tipos errados
+        })
+        self.assertEqual(got, {"c1": "#0a1b2c", "c2": "#3b93f0", "c3": "#e8483f", "c4": None, "c5": None, "c6": None})
+        self.assertTrue(all(len(m) == 6 for m in members))
+
+    def test_profile_hue_accepts_only_json_integers_in_the_official_table(self):
+        for hue, want in ((0, "#e8483f"), (30, "#f08a24"), (55, "#f0b429"), (100, "#8ece34"), (150, "#3ecf8e"),
+                          (185, "#2fbfa0"), (215, "#3b93f0"), (245, "#5d67ee"), (280, "#8b5cf6"), (320, "#e152b0")):
+            self.assertEqual(eo.resolve_avatar_color(None, None, "integer", hue), want)
+        self.assertEqual(set(eo.AVATAR_HUE_HEX), {0, 30, 55, 100, 150, 185, 215, 245, 280, 320})
+        for htype, hue in (("true", 1), ("false", 0), ("real", 150.0), ("text", "150"), ("null", None), ("array", None),
+                           ("object", None), ("integer", 151), ("integer", -30), ("integer", True), (None, None)):
+            self.assertIsNone(eo.resolve_avatar_color(None, None, htype, hue), (htype, hue))
+        for ctype, color in (("text", "#ABCDEF"), ("text", "#abcde"), ("text", "#abcdefa"), ("text", "abcdef"),
+                             ("text", "#abcdeg"), ("text", "#abcdef\n"), ("text", " #abcdef"), ("integer", "#abcdef"),
+                             ("true", "#abcdef"), ("text", None)):
+            self.assertIsNone(eo.resolve_avatar_color(ctype, color, None, None), (ctype, color))
+        self.assertEqual(eo.resolve_avatar_color("text", "#abcdef", None, None), "#abcdef")
+
+    def test_profile_color_sql_rejects_booleans_reals_strings_and_invalid_json_without_failing_the_roster(self):
+        got, _ = self.colors({
+            "b1": {"name": "A", "avatarHue": True}, "b2": {"name": "B", "avatarHue": 150.0},
+            "b3": {"name": "C", "avatarHue": "150"}, "b4": {"name": "D", "avatarColor": True},
+            "b5": {"name": "E", "avatarColor": ["#abcdef"]}, "b6": '{"name": "F", "avatarColor": "#abcdef"',   # JSON inválido
+            "b7": {"name": "G", "avatarColor": "#abcdef", "avatarHue": False}, "b8": {"name": "H", "avatarHue": 245},
+            "b9": {"name": "I", "avatarColor": "#" + "a" * 5000}})
+        self.assertEqual(got, {"b1": None, "b2": None, "b3": None, "b4": None, "b5": None, "b6": None, "b7": "#abcdef",
+                               "b8": "#5d67ee", "b9": None})
+
+    def test_profile_color_never_exposes_raw_profile_json_in_members_or_the_roster_listing(self):
+        got, members = self.colors({"c1": {"name": "A", "avatarColor": "#0a1b2c", "memory": SECRET, "avatar": SECRET}})
+        self.assertNotIn(SECRET, repr(members))
+        self.assertEqual(members[0][5], "#0a1b2c")
+        self.channel(cid="chan-x", members=[{"agentId": "c1"}], lead=None)
+        code, out, err = self.run_r("--channel-id", "chan-x")
+        self.assertEqual(code, 0)
+        self.assertNotIn("0a1b2c", out + err)                       # a listagem de diagnóstico não mostra a cor
+        self.assertNotIn(SECRET, out + err)
+
+    def test_profile_color_is_read_in_the_composition_query_only_not_in_the_one_second_activity_query(self):
+        self.assertIn("avatarColor", eo.Q_AGENTS)
+        self.assertIn("avatarHue", eo.Q_AGENTS)
+        self.assertIn("agent_id IN (%s)", eo.Q_AGENTS)               # só os IDs já selecionados
+        for q in (eo.Q_ROSTER_ACTIVE,):
+            self.assertNotIn("avatar", q)
+        import inspect
+        self.assertNotIn("avatar", inspect.getsource(eo._activity_query))
+
     def basic(self, lead="a-1"):
         self.agent("a-1", "Maestro", "modelo-m")
         self.agent("a-2", "Sem Turno", None)
