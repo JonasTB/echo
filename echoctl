@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Cliente do feedback visual do Echo (só biblioteca padrão). Pede ao Echo em execução (com --capture) o quadro atual
-ou uma sequência curta e imprime os caminhos dos PNGs. Saída: 0 ok, 1 recusado, 2 Echo não alcançado."""
+"""Cliente e controle do Echo (só biblioteca padrão).
+Feedback visual: screenshot/capture pedem ao Echo em execução (com --capture) o quadro atual ou uma sequência curta e
+imprimem os caminhos dos PNGs. Saída: 0 ok, 1 recusado, 2 Echo não alcançado.
+Serviço (LaunchAgent do usuário): status, start, stop, restart, logs. Saída: 0 ok/ativo, 1 falha, 3 parado, 4 não instalado."""
 import argparse
 import json
 import os
 import socket
 import stat
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -29,16 +33,92 @@ def connect(root: Path):
     return conn
 
 
-def main(argv=None, out=None, err=None, connector=connect) -> int:
+LABEL = "local.echo.runtime"          # igual a echo_runtime.LABEL (um teste confere)
+LOG_TAIL_BYTES = 64 * 1024
+LOG_TAIL_MAX_LINES = 500
+
+
+def _run_launchctl(argv):
+    """Executa o launchctl (ECHO_LAUNCHCTL só em ensaio isolado). Devolve (código, saída)."""
+    tool = os.environ.get("ECHO_LAUNCHCTL") or "/bin/launchctl"
+    try:
+        done = subprocess.run([tool, *argv], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return 127, str(e)
+    return done.returncode, done.stdout + done.stderr
+
+
+def service(cmd, out, err, runner=_run_launchctl, lines=50, sleep=time.sleep, wait_s=10.0) -> int:
+    """Controle do serviço sem sudo e sem tocar no feedback visual: stop é bootout (a captura volta com o serviço)."""
+    home = ec.echo_home()
+    agents = Path(os.environ.get("ECHO_LAUNCH_AGENTS") or Path.home() / "Library" / "LaunchAgents")
+    plist = agents / (LABEL + ".plist")
+    domain = "gui/%s" % (os.environ.get("ECHO_GUI_UID") or os.getuid())
+    target = "%s/%s" % (domain, LABEL)
+    if cmd == "logs":
+        path = home / "logs" / "echo.log"
+        try:
+            with open(path, "rb") as f:
+                size = os.fstat(f.fileno()).st_size
+                f.seek(max(0, size - LOG_TAIL_BYTES))
+                tail = f.read().decode("utf-8", "replace").splitlines()
+        except OSError:
+            print("echoctl: sem log ainda.", file=err)
+            return 1
+        print("\n".join(tail[-max(1, min(lines, LOG_TAIL_MAX_LINES)):]), file=out)
+        return 0
+    loaded = lambda: runner(["print", target])[0] == 0  # noqa: E731
+    if not plist.is_file() or plist.is_symlink():
+        print("echoctl: Echo não instalado.", file=err)
+        return 4
+    if cmd == "status":
+        rc, text = runner(["print", target])
+        if rc != 0:
+            print("Echo instalado, parado.", file=out)
+            return 3
+        running = "state = running" in text
+        print("Echo ativo." if running else "Echo carregado, aguardando o launchd iniciar o processo.", file=out)
+        return 0
+    if cmd in ("stop", "restart"):
+        if loaded():
+            rc, _ = runner(["bootout", target])
+            deadline = time.monotonic() + wait_s
+            while loaded() and time.monotonic() < deadline:
+                sleep(0.2)
+            if loaded():
+                print("echoctl: o serviço não parou (código %s)." % rc, file=err)
+                return 1
+        if cmd == "stop":
+            print("Echo parado (a captura volta ao iniciar).", file=out)
+            return 0
+    if cmd in ("start", "restart"):
+        if not loaded():
+            rc, _ = runner(["bootstrap", domain, str(plist)])
+            if rc != 0 or not loaded():
+                print("echoctl: não foi possível iniciar o serviço.", file=err)
+                return 1
+        print("Echo ativo.", file=out)
+        return 0
+    return 1
+
+
+def main(argv=None, out=None, err=None, connector=connect, runner=_run_launchctl) -> int:
     out, err = out or sys.stdout, err or sys.stderr
     p = argparse.ArgumentParser(prog="echoctl", description="Captura o quadro aceito pelo driver do Echo.")
     p.add_argument("--root", type=Path, help="diretório do socket (padrão: o do Echo; usado pelo ensaio sintético)")
     sub = p.add_subparsers(dest="cmd", required=True)
+    for name, text in (("status", "estado do serviço"), ("start", "inicia o serviço"), ("stop", "para o serviço"),
+                       ("restart", "reinicia o serviço")):
+        sub.add_parser(name, help=text)
+    lg = sub.add_parser("logs", help="últimas linhas do log do serviço")
+    lg.add_argument("--lines", type=int, default=50)
     sub.add_parser("screenshot", help="um PNG do quadro atual")
     cap = sub.add_parser("capture", help="sequência curta (máx. 5 s, 2 FPS, 10 imagens)")
     cap.add_argument("--duration", type=float, default=5.0)
     cap.add_argument("--fps", type=float, default=2.0)
     args = p.parse_args(argv)
+    if args.cmd in ("status", "start", "stop", "restart", "logs"):
+        return service(args.cmd, out, err, runner, lines=getattr(args, "lines", 50))
     request = {"cmd": args.cmd}
     if args.cmd == "capture":
         if not (0 < args.duration <= ec.MAX_DURATION_S and 0 < args.fps <= ec.MAX_FPS):

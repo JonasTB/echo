@@ -283,6 +283,72 @@ class Service(Base):
         self.assertFalse(recent.exists())
         self.assertTrue((foreign / "nota.txt").exists() and (self.root / "meu.png").exists() and outside.exists())
 
+    def test_source_loss_removes_already_published_batches_even_if_the_source_recovers(self):
+        first = self.root / self.server.capture(1, 0.0)["batch"]
+        second = self.root / self.server.capture(1, 0.0)["batch"]
+        foreign = self.root / "batch-20260101T000000Z-cccccccc"
+        foreign.mkdir()
+        (foreign / "nota.txt").write_text("alheio")
+        for _ in range(3):
+            self.server.drop_stale()                                  # fonte válida: nada é removido
+        self.assertTrue(first.exists() and second.exists())
+        self.hub.invalidate()                                         # perda detectada (SourceUnavailable)
+        self.publish(self.img)                                        # a fonte volta antes da varredura
+        self.server.drop_stale()
+        self.assertFalse(first.exists() or second.exists())           # o PNG anterior não sobrevive à perda
+        self.assertTrue((foreign / "nota.txt").exists())              # arquivo alheio intacto
+        new = self.root / self.server.capture(1, 0.0)["batch"]        # lote da nova validade é preservado
+        self.server.drop_stale()
+        self.assertTrue(new.exists())
+        self.assertEqual(self.server._published, [(new, self.hub.epoch)])
+
+    def test_gap_in_validity_also_removes_published_batches(self):
+        clock = Clock()
+        hub = ec.Hub(clock=clock)
+        server = ec.Server(hub, self.tmp / "vf2")
+        server.prepare()
+        self.addCleanup(server.close)
+        hub.publish(self.img, hub.source_ok("a"), 1, "t")
+        batch = server.root / server.capture(1, 0.0)["batch"]
+        clock.now += ec.TTL_S + 1                                      # intervalo sem leitura positiva
+        hub.publish(self.img, hub.source_ok("a"), 1, "t")
+        server.drop_stale()
+        self.assertFalse(batch.exists())
+
+    def test_invalidation_during_publication_is_never_left_behind(self):
+        real_rename = os.rename
+
+        def lost_after_release(a, b):
+            real_rename(a, b)
+            self.hub.invalidate()                                      # perda logo após publicar, antes da conferência final
+        with mock.patch.object(ec.os, "rename", lost_after_release), self.assertRaises(ec.CaptureError):
+            self.server.capture(1, 0.0)
+        self.publish(self.img)
+        self.server.drop_stale()
+        self.assertEqual(self.batches(), [])
+        self.assertEqual(self.server._published, [])
+
+    def test_service_loop_removes_published_batch_in_the_service_thread(self):
+        batch = self.root / self.server.capture(1, 0.0)["batch"]
+
+        class Quiet:
+            def accept(self):
+                time.sleep(0.02)
+                raise socket.timeout()
+
+            def close(self):
+                pass
+        self.server._listener = Quiet()
+        loop = threading.Thread(target=self.server._serve, daemon=True)
+        loop.start()
+        self.addCleanup(loop.join, 5)
+        self.addCleanup(self.server.stop.set)
+        self.hub.invalidate()
+        end = time.monotonic() + 5
+        while batch.exists() and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertFalse(batch.exists())
+
     def test_leftovers_are_recovered_on_start_and_second_instance_is_refused(self):
         other = ec.Server(self.hub, self.root)
         with self.assertRaisesRegex(ec.CaptureError, "outra instância"):
@@ -392,6 +458,20 @@ class Loop(unittest.TestCase):
         self.assertEqual(self.shot(scene)[0], 1)
         scene.failing = False
         self.wait(lambda: self.shot(scene)[0] == 0)
+
+    def test_source_loss_removes_the_published_png_from_disk(self):
+        """Regressão do CP 012 (USB real): o PNG já publicado não pode sobreviver à perda da fonte."""
+        scene = self.scene()
+        code, out, _ = scene.ctl("screenshot")
+        self.assertEqual(code, 0)
+        files = [Path(f) for f in json.loads(out)["files"]]
+        self.assertTrue(all(f.exists() for f in files))
+        scene.failing = True                                           # SourceUnavailable pelo callback de leitura suportado
+        self.wait(lambda: scene.acquirer.fails > 0)
+        self.wait(lambda: (scene.server.drop_stale(), not any(f.exists() for f in files))[1])
+        self.assertFalse(any(f.parent.exists() for f in files))
+        scene.failing = False
+        self.wait(lambda: scene.ctl("screenshot")[0] == 0)             # recuperação volta a capturar
 
     def test_static_frame_is_resent_after_an_interruption_the_loop_never_saw(self):
         scene = h.Scene(bind=False, interval=0.5)

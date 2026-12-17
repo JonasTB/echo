@@ -38,8 +38,13 @@ class CaptureError(Exception):
     """Recusa de captura. A mensagem é fixa e pode ir ao cliente (sem caminhos nem dados da fonte)."""
 
 
+def echo_home() -> Path:
+    """Diretório privado do Echo no usuário. ECHO_HOME só existe para ensaios isolados (fixture); em produção não é definido."""
+    return Path(os.environ.get("ECHO_HOME") or Path.home() / "Library" / "Application Support" / "Echo")
+
+
 def default_root() -> Path:
-    return Path.home() / "Library" / "Application Support" / "Echo" / "visual-feedback"
+    return echo_home() / "visual-feedback"
 
 
 def utc_now() -> str:
@@ -258,6 +263,16 @@ def remove_batches(root: Path, older_than: float = None) -> None:
             pass
 
 
+def remove_batch(path: Path) -> None:
+    """Remove um lote que o próprio Echo reconhece (só arquivos esperados, regulares); qualquer dúvida preserva."""
+    try:
+        if _BATCH.match(path.name) and stat.S_ISDIR(os.lstat(path).st_mode) \
+                and all(_FILE.match(n) and stat.S_ISREG(os.lstat(path / n).st_mode) for n in os.listdir(path)):
+            shutil.rmtree(path)
+    except OSError:
+        pass
+
+
 def _identity(info):
     return info.st_dev, info.st_ino, info.st_mode, info.st_uid
 
@@ -291,6 +306,8 @@ class Server:
         self.hub, self.root, self.wall = hub, Path(os.path.abspath(root)), wall
         self.stop = threading.Event()
         self._busy = threading.Lock()
+        self._plock = threading.Lock()
+        self._published: list = []      # (caminho, época da fonte) dos lotes que ESTE processo publicou e ainda não removeu
         self._lock_fd = self._listener = self._socket_id = self._accept = self._worker = None
 
     def prepare(self) -> None:
@@ -327,6 +344,7 @@ class Server:
     def _serve(self) -> None:
         while not self.stop.is_set():
             self.expire()
+            self.drop_stale()
             try:
                 conn, _ = self._listener.accept()
             except socket.timeout:
@@ -342,6 +360,16 @@ class Server:
             remove_batches(self.root, older_than=self.wall() - EXPIRY_S)
         except OSError:
             pass
+
+    def drop_stale(self) -> None:
+        """Remove os lotes já publicados cuja validade da fonte foi interrompida depois (perda da fonte detectada).
+        Roda no laço do serviço de captura (nunca no laço de quadros nem na aquisição); só toca lotes próprios."""
+        epoch = self.hub.epoch
+        with self._plock:
+            stale = [p for p, e in self._published if e != epoch]
+            self._published = [(p, e) for p, e in self._published if e == epoch and os.path.lexists(p)]
+        for path in stale:
+            remove_batch(path)
 
     def dispatch(self, conn) -> None:
         """Um pedido ativo; o segundo é recusado na hora, sem fila."""
@@ -421,6 +449,8 @@ class Server:
             if not self.hub.still(epoch):
                 raise CaptureError("validade da fonte interrompida")
             os.rename(tmp, final)
+            with self._plock:                    # registrado ANTES da conferência final: invalidação posterior é varrida
+                self._published.append((final, epoch))
             if not self.hub.still(epoch):
                 raise CaptureError("validade da fonte interrompida")
             done = True

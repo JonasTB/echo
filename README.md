@@ -244,3 +244,42 @@ Avisos de terceiros em `THIRD_PARTY_NOTICES.md`.
 - **Benchmark pareado** (base × candidata, sem/com captura, 3×60 s, ordem alternada, régua ≤ 1,25, medianas):
   `python -B tests/bench_cp011.py --base DIR_BASE --candidata DIR_CANDIDATA` (sem `--sem-bind` usa o socket Unix real;
   `--sem-bind` = socketpair, resultado PARCIAL). Saída 0 OK, 1 falhou, 3 inconclusivo.
+
+## CP 012 r2: serviço autônomo e instalador (macOS, usuário, sem sudo)
+
+Um único processo (`echo_runtime.py`) roda o Mission Control existente de forma contínua. Layout, controles e Visual Feedback
+não mudam; o `--usb` manual continua, agora com a mesma trava por usuário.
+
+**Estados em espera (dentro do processo, sem render, sem SQLite, sem quadros, sem log repetido):**
+tela **ausente** (nenhum 1cbe:0050), tela **ocupada** (presente, mas outro processo, p. ex. o Ombro, a segura) e tela **com erro**
+(descritores inválidos, mais de uma tela, falha de enumeração/dependências). Backoff de 1 s até 5 s (reinicia no sucesso);
+o log só registra mudança de situação. Perda do USB: invalida as capturas, fecha o socket e a aquisição, solta a interface e
+reenumera. Perda da fonte: invalida na hora, mostra aviso seguro e, ao voltar, relê a composição (nova geração) sem soltar a tela.
+SIGTERM em qualquer estado: fecha tudo e sai com 0 (o `launchd` não relança saída 0; falhas inesperadas saem != 0 e são relançadas
+com `ThrottleInterval` 10 s; não há supervisor extra, e um erro persistente reinicia a cada 10 s, limitação aceita).
+
+**Instalar / remover** (nada roda sem você pedir; rede só para o `pip` com hashes). **Pré-requisito: Python >= 3.11** (o Pillow 13.0.0 pinado exige 3.11); o `/usr/bin/python3` da Apple (3.9) não serve. Instale um, p. ex. `brew install python`. Sem `--python`, o instalador escolhe o primeiro Python >= 3.11 entre `/opt/homebrew/bin/python3`, `/usr/local/bin/python3`, o instalador oficial, o `python3` do PATH e `/usr/bin/python3`; se nenhum servir, para antes de mudar qualquer coisa, com a instrução. `--python` sempre prevalece, também validado:
+
+    ./install.sh --channel-id ID --ombro-src /caminho/do/ombro-screen [--python /caminho/python3] [--flip] [--no-capture]
+    ./uninstall.sh
+
+O instalador valida argumentos, confere o SHA-256 dos 3 arquivos do driver (de novo a cada carga), cria uma cópia privada em
+`~/Library/Application Support/Echo` (independente deste checkout e do Ombro), venv com `--require-hashes` e o plist
+`~/Library/LaunchAgents/local.echo.runtime.plist` (KeepAlive `SuccessfulExit=false`, ThrottleInterval 10, caminhos absolutos).
+Só ativa depois de tudo validado; se a ativação falhar, restaura a versão anterior. Reinstalar é idempotente. O desinstalador
+desativa o job antes e remove só o que é do Echo (plist de outro programa e arquivos alheios ficam).
+
+**Controle:** `echoctl status|start|stop|restart|logs [--lines N]` (0 ativo/ok, 3 parado, 4 não instalado, 1 falha) mais os
+`screenshot` e `capture` de sempre. `stop` é `launchctl bootout` no domínio `gui/UID`; `start` usa `bootstrap`.
+
+**Variáveis (só ensaio isolado):** `ECHO_HOME`, `ECHO_LAUNCH_AGENTS`, `ECHO_LAUNCHCTL`, `ECHO_GUI_UID`.
+
+**Testes:** `VENV/bin/python -B -m unittest discover -s tests` (sintéticos; instalador com `launchctl` falso).
+`tests/bench_runtime.py ativo|ocioso` mede o gate de desempenho com driver simulado.
+
+**Lacunas conhecidas (só se prova fisicamente):** classificação real "ocupada" (errno do `abrir()`), custo real da enumeração
+periódica do USB, reconexão física, `launchd` real (KeepAlive/ThrottleInterval em execução, ativação no login).
+
+## Atualização do serviço (transição limitada)
+
+`install.sh` descarrega o job anterior e espera (até 30 s) ele sair do launchd **antes** de alterar qualquer arquivo; se não sair, aborta sem mudar nada e orienta `echoctl restart`. A ativação nova e a reativação do rollback repetem `bootstrap` dentro do mesmo prazo, e os erros do launchctl são mostrados resumidos e sem caminhos. Se a versão anterior não reativar, a mensagem indica `echoctl start`.

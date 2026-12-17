@@ -25,6 +25,8 @@ import echo_mascots as em
 import echo_observer as eo
 
 WINDOW_S = 5.0
+PRESENCE_S = 2.0                     # serviço: de quanto em quanto tempo confirma que a tela ainda está no USB (quadro estático)
+OUT_STOP, OUT_USB, OUT_SOURCE, OUT_FATAL = "stop", "usb", "source", "fatal"   # como uma sessão terminou
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,7 @@ class Snapshot:
     links: Tuple[Tuple[str, str, bool], ...] = ()   # (id origem, id destino, direcional) COM evidência
     links_off: bool = False          # só a etapa de associações falhou: atividade válida, sem ligações
     rev: int = 0                     # revisão visual para a captura (0 com a captura desligada)
+    reload: bool = False             # serviço: a composição precisa ser lida de novo (fonte voltou ou mudou); encerra a sessão
 
 
 class Latest:
@@ -60,8 +63,9 @@ class Acquirer(threading.Thread):
 
     def __init__(self, cid: str, ids: List[str], gen0, interval: float, slot: Latest, stop: threading.Event,
                  read: Optional[Callable] = None, clock: Callable[[], float] = time.monotonic,
-                 hub: Optional[ec.Hub] = None):
+                 hub: Optional[ec.Hub] = None, reload: bool = False):
         super().__init__(name="echo-acquirer", daemon=True)
+        self.reload = reload
         self.cid, self.ids, self.gen0, self.interval, self.slot, self.stop_event = cid, ids, gen0, interval, slot, stop
         self.read, self.clock, self.hub = read or eo.read_channel_snapshot, clock, hub
         self.starts: List[float] = []     # instante (monotônico) em que cada leitura começou
@@ -73,10 +77,11 @@ class Acquirer(threading.Thread):
         try:
             gen, working, *extra = self.read(self.cid, self.ids)
             pairs = extra[0] if extra else ()     # None = associações indisponíveis nesta leitura (sem recuo nem repetição)
-            self.fails = 0
-            if gen != self.gen0:
+            recovered, self.fails = self.fails > 0, 0
+            if gen != self.gen0 or (self.reload and recovered):
                 self._invalidate()
-                self.slot.put(Snapshot(frozenset(), "FONTE MUDOU: composição pode estar defasada; reinicie o Echo"))
+                self.slot.put(Snapshot(frozenset(), "FONTE MUDOU: composição pode estar defasada; reinicie o Echo",
+                                       reload=self.reload))
             else:
                 snap = Snapshot(frozenset(working), providers=ed.provider_labels(working.values()),
                                 links=tuple((a, b, False) for a, b in pairs or ()), links_off=pairs is None)
@@ -221,29 +226,33 @@ class Metrics:
         }
 
 
-def run(args, err, ombro=None, clock: Callable[[], float] = time.monotonic,
-        pace: Optional[Callable[[float], None]] = None, read: Optional[Callable] = None,
-        stop: Optional[threading.Event] = None) -> int:
-    """Demo animada (--usb --mascots). `clock`, `pace` e `read` são injetáveis para os testes; em produção são os reais."""
-    code, started = ed.start(args, err, ombro)
-    if started is None:
-        return code
-    tela, cid, channel, lead, members, ids, gen0 = started
-    stop = stop or threading.Event()
+def session(args, err, tela, comp, stop: threading.Event, clock: Callable[[], float] = time.monotonic,
+            pace: Optional[Callable[[float], None]] = None, read: Optional[Callable] = None,
+            presence: Optional[Callable[[], bool]] = None, reload: bool = False) -> Tuple[int, str]:
+    """Uma sessão do Mission Control numa tela JÁ assumida (quem assumiu é quem fecha). `comp` = (canal, líder, membros,
+    ids, geração, id do canal). Devolve (código, como terminou): parada pedida, USB perdido (envio falhou ou `presence`
+    disse que a tela sumiu, mesmo com quadro estático), fonte voltou/mudou (só com `reload`: o serviço relê a composição)
+    ou erro fatal da fonte. Captura, aquisição e socket são DA SESSÃO: nada disso sobrevive a ela."""
+    cid, channel, lead, members, ids, gen0 = comp[5], comp[0], comp[1], comp[2], comp[3], comp[4]
     pace = pace or stop.wait
     period = 1.0 / args.fps
     slot = Latest()
-    hub, server = _start_capture(args, err, clock)
-    acquirer = Acquirer(cid, ids, gen0, args.interval, slot, stop, read=read, clock=clock,
-                        **({"hub": hub} if hub else {}))
+    astop = threading.Event()                      # só a aquisição desta sessão; `stop` é o do chamador
+    hub = server = acquirer = mascots = geom = None
+    started = False
     metrics = Metrics(clock, (lambda line: print(line, file=err)) if getattr(args, "metrics", False) else None)
-    colors = {m[0]: m[5] for m in members if len(m) > 5 and m[5]}      # cor do perfil, lida uma vez na composição
-    mascots, geom = em.build(ids, lead, colors) if colors else em.build(ids, lead)
-    code, applied, sent, sent_rev = 0, None, None, 0
+    code, outcome, applied, sent, sent_rev = 0, OUT_STOP, None, None, 0
     view = None
-    acquirer.start()
-    try:
-        deadline = clock()
+    try:                                           # tudo o que for aberto abaixo fecha mesmo se uma etapa da abertura falhar
+        hub, server = _start_capture(args, err, clock)
+        acquirer = Acquirer(cid, ids, gen0, args.interval, slot, astop, read=read, clock=clock,
+                            **({"hub": hub} if hub else {}), **({"reload": True} if reload else {}))
+        colors = {m[0]: m[5] for m in members if len(m) > 5 and m[5]}      # cor do perfil, lida uma vez na composição
+        mascots, geom = em.build(ids, lead, colors) if colors else em.build(ids, lead)
+        acquirer.start()
+        started = True
+        deadline = next_presence = clock()
+        next_presence += PRESENCE_S
         while not stop.is_set():
             snap = slot.get()
             if snap is None:                       # primeira leitura ainda não chegou
@@ -251,7 +260,10 @@ def run(args, err, ombro=None, clock: Callable[[], float] = time.monotonic,
                 continue
             if snap.fatal:
                 print(snap.message, file=err)
-                code = snap.fatal
+                code, outcome = snap.fatal, OUT_FATAL
+                break
+            if snap.reload:
+                outcome = OUT_SOURCE
                 break
             now = clock()
             current = _visual(snap)
@@ -282,28 +294,55 @@ def run(args, err, ombro=None, clock: Callable[[], float] = time.monotonic,
                 missed = int((late - deadline) / period) + 1
                 deadline += missed * period
                 metrics.drop(missed)
+            if presence is not None and late >= next_presence:      # quadro estático não escreve no USB: confirma a presença
+                next_presence = late + PRESENCE_S
+                try:
+                    here = presence()
+                except Exception:  # noqa: BLE001 - enumeração falhou: tratar como perdida, o serviço reenumera
+                    here = False
+                if not here:
+                    code, outcome = 7, OUT_USB
+                    break
             metrics.sample(late, acquirer.starts)
             pace(max(0.0, deadline - clock()))
     except KeyboardInterrupt:
-        code = 0
+        code, outcome = 0, OUT_STOP
     except OSError:
-        print("falha na tela USB: desconectada ou recusou o envio; reconecte e reinicie manualmente.", file=err)
-        code = 7
+        code, outcome = 7, OUT_USB
     finally:
         if hub:
             hub.close()
-        stop.set()
-        acquirer.join(timeout=3)
-        try:   # o último quadro não pode parecer atual depois que o Echo sai
-            if tela.aberta and code != 7:
+        astop.set()
+        if started:
+            acquirer.join(timeout=3)
+        try:   # o último quadro não pode parecer atual depois que o Echo sai (nunca com USB perdido nem se a fonte só voltou)
+            if mascots is not None and tela.aberta and outcome in (OUT_STOP, OUT_FATAL):
                 for mascot in mascots:
                     mascot.set_working(False, clock())
                 banner_view = ed.build_view(channel, lead, members, None, "ECHO ENCERRADO: dados não são atuais")
                 tela.enviar_imagem(ed.to_native(ed.render_mascot_view(banner_view, mascots, geom, clock()), args.flip))
-        except BaseException:  # noqa: BLE001 - arrumação; a liberação abaixo é o que importa
+        except BaseException:  # noqa: BLE001 - arrumação; a liberação é o que importa
             pass
-        tela.fechar()
         if server:
             server.close()
-        print("métricas: " + json.dumps(metrics.summary(acquirer.starts), ensure_ascii=False), file=err)
+        print("métricas: " + json.dumps(metrics.summary(acquirer.starts if acquirer else []), ensure_ascii=False), file=err)
+    return code, outcome
+
+
+def run(args, err, ombro=None, clock: Callable[[], float] = time.monotonic,
+        pace: Optional[Callable[[float], None]] = None, read: Optional[Callable] = None,
+        stop: Optional[threading.Event] = None) -> int:
+    """Demo animada (--usb --mascots), modo manual: uma sessão e fim. `clock`, `pace` e `read` são injetáveis para os testes."""
+    code, started = ed.start(args, err, ombro)
+    if started is None:
+        return code
+    tela, cid, channel, lead, members, ids, gen0 = started
+    stop = stop or threading.Event()
+    try:
+        code, outcome = session(args, err, tela, (channel, lead, members, ids, gen0, cid), stop, clock, pace, read)
+        if outcome == OUT_USB:
+            print("falha na tela USB: desconectada ou recusou o envio; reconecte e reinicie manualmente.", file=err)
+    finally:
+        stop.set()
+        tela.fechar()
     return code

@@ -1011,6 +1011,9 @@ class Cli(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(prefix="echo-cli-")
         self.d = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"ECHO_HOME": str(self.d / "echo-home")})     # a trava por usuário vai para a fixture
+        env.start()
+        self.addCleanup(env.stop)
 
     def fail(self, args):
         with self.assertRaises(SystemExit) as e, mock.patch.object(sys, "stderr", io.StringIO()):

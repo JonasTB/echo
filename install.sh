@@ -1,0 +1,165 @@
+#!/bin/bash
+# Echo CP 012: instala o serviço do usuário (LaunchAgent). Sem sudo. Idempotente, com rollback se a ativação falhar.
+# Uso: install.sh --channel-id ID --ombro-src DIR [--flip] [--no-capture] [--python PY] [--no-pip]
+#   --ombro-src : pasta da referência pinada do Ombro (só lida; os 3 arquivos do driver são copiados e conferidos por SHA-256)
+#   --python    : python3 usado para criar a venv. Padrão: o primeiro python >= 3.11 achado (Pillow 13.0.0 pinado exige 3.11);
+#                 o /usr/bin/python3 da Apple (3.9) NÃO serve. Instale um, p. ex. `brew install python`.
+#   --no-pip    : não instala dependências (somente ensaios de instalador; o serviço então recusa iniciar; piso 3.9)
+# Variáveis só para ensaio isolado (fixtures): ECHO_HOME, ECHO_LAUNCH_AGENTS, ECHO_LAUNCHCTL, ECHO_GUI_UID.
+set -euo pipefail
+umask 077
+LABEL="local.echo.runtime"
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+die() { echo "install: $*" >&2; exit 1; }
+
+[ "$(id -u)" -ne 0 ] || die "não rode como root nem com sudo: o Echo é um serviço do usuário."
+CHANNEL="" OMBRO="" FLIP=0 CAPTURE=1 PYBIN="" PIP=1
+MIN_MINOR=11   # piso de Python 3.x das dependências pinadas (requirements-demo.txt)
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --channel-id) [ $# -ge 2 ] || die "falta valor de --channel-id"; CHANNEL="$2"; shift 2 ;;
+    --ombro-src) [ $# -ge 2 ] || die "falta valor de --ombro-src"; OMBRO="$2"; shift 2 ;;
+    --python) [ $# -ge 2 ] || die "falta valor de --python"; PYBIN="$2"; shift 2 ;;
+    --flip) FLIP=1; shift ;;
+    --no-capture) CAPTURE=0; shift ;;
+    --no-pip) PIP=0; shift ;;
+    *) die "argumento desconhecido: $1" ;;
+  esac
+done
+[[ "$CHANNEL" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$ ]] || die "--channel-id ausente ou inválido"
+[ -n "$OMBRO" ] && [ -d "$OMBRO" ] || die "--ombro-src ausente ou não é uma pasta"
+OMBRO="$(cd "$OMBRO" && pwd -P)"
+[ "$PIP" = 1 ] || MIN_MINOR=9
+py_ok() { [ -x "$1" ] && "$1" -c "import sys; sys.exit(0 if sys.version_info[:2] >= (3, $MIN_MINOR) else 1)" >/dev/null 2>&1; }
+if [ -n "$PYBIN" ]; then
+  [ -x "$PYBIN" ] || die "python não executável: $PYBIN"
+  py_ok "$PYBIN" || die "$PYBIN é $("$PYBIN" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo desconhecido); as dependências pinadas exigem Python >= 3.$MIN_MINOR. Use --python com um mais novo."
+else
+  CANDIDATES="${ECHO_PYTHON_CANDIDATES:-/opt/homebrew/bin/python3 /usr/local/bin/python3 /Library/Frameworks/Python.framework/Versions/Current/bin/python3 $(command -v python3 || true) /usr/bin/python3}"
+  for c in $CANDIDATES; do
+    if py_ok "$c"; then PYBIN="$c"; break; fi
+  done
+  [ -n "$PYBIN" ] || die "nenhum Python >= 3.$MIN_MINOR encontrado (o /usr/bin/python3 da Apple é 3.9 e não serve: Pillow 13.0.0 pinado exige 3.11). Instale um (ex.: brew install python) ou passe --python /caminho/python3. Nada foi alterado."
+fi
+echo "install: usando Python $PYBIN"
+
+HOME_DIR="${ECHO_HOME:-$HOME/Library/Application Support/Echo}"
+AGENTS="${ECHO_LAUNCH_AGENTS:-$HOME/Library/LaunchAgents}"
+LAUNCHCTL="${ECHO_LAUNCHCTL:-/bin/launchctl}"
+DOMAIN="gui/${ECHO_GUI_UID:-$(id -u)}"
+case "$HOME_DIR$AGENTS" in /*/*) ;; *) die "caminhos devem ser absolutos" ;; esac
+[[ "$HOME_DIR" = /* && "$AGENTS" = /* ]] || die "ECHO_HOME e ECHO_LAUNCH_AGENTS devem ser absolutos"
+PLIST="$AGENTS/$LABEL.plist"
+APP="$HOME_DIR/app" VENV="$HOME_DIR/venv"
+
+# Não toca em plist alheio: só o que for do próprio Echo (mesmo label e marca) pode ser substituído.
+if [ -e "$PLIST" ] && ! grep -q "<string>$LABEL</string>" "$PLIST"; then die "já existe $PLIST que não é do Echo; nada foi alterado"; fi
+[ ! -L "$PLIST" ] || die "$PLIST é um link; nada foi alterado"
+
+mkdir -p "$HOME_DIR" "$HOME_DIR/logs" "$AGENTS"
+chmod 700 "$HOME_DIR" "$HOME_DIR/logs"
+[ "$(stat -f %u "$HOME_DIR")" = "$(id -u)" ] || die "$HOME_DIR não pertence a você"
+
+# 1) PREPARAR e VALIDAR tudo fora do lugar definitivo.
+NEW="$HOME_DIR/app.new" PREV="$HOME_DIR/app.prev"
+rm -rf "$NEW"; mkdir -p "$NEW/driver"
+trap 'rm -rf "$NEW"' EXIT
+for f in echo_capture.py echo_demo.py echo_mascots.py echo_observer.py echo_orbit.py echo_runtime.py echo_stream.py echoctl requirements-demo.txt THIRD_PARTY_NOTICES.md README.md; do
+  [ -f "$SRC/$f" ] || die "falta $SRC/$f"
+  cp "$SRC/$f" "$NEW/$f"
+done
+chmod 755 "$NEW/echoctl"
+for f in tur_usb.py usb_direto.py logging_config.py; do
+  [ -f "$OMBRO/$f" ] && [ ! -L "$OMBRO/$f" ] || die "driver ausente em $OMBRO: $f"
+  cp "$OMBRO/$f" "$NEW/driver/$f"       # cópia byte a byte; o SHA-256 é conferido abaixo e a cada carga
+done
+LICENSE_SRC="$OMBRO/LICENSE"; [ -f "$LICENSE_SRC" ] && cp "$LICENSE_SRC" "$NEW/driver/LICENSE"
+"$PYBIN" -B "$NEW/echo_runtime.py" verify-driver "$NEW/driver" || die "driver diferente da referência pinada; nada foi alterado"
+
+NEWVENV="$HOME_DIR/venv.new"
+trap 'rm -rf "$NEW" "$NEWVENV"' EXIT
+rm -rf "$NEWVENV"
+"$PYBIN" -m venv "$NEWVENV" || die "falha ao criar a venv"
+if [ "$PIP" = 1 ]; then
+  "$NEWVENV/bin/python" -m pip install --quiet --disable-pip-version-check --require-hashes -r "$NEW/requirements-demo.txt" \
+    || die "falha ao instalar as dependências pinadas; nada foi alterado"
+fi
+
+PLIST_NEW="$HOME_DIR/$LABEL.plist.new"
+trap 'rm -rf "$NEW" "$NEWVENV" "$PLIST_NEW"' EXIT
+ARGS=("$VENV/bin/python" "$APP/echo_runtime.py" --channel-id "$CHANNEL" --ombro-dir "$APP/driver")
+[ "$CAPTURE" = 1 ] && ARGS+=(--capture)
+[ "$FLIP" = 1 ] && ARGS+=(--flip)
+/usr/bin/python3 -B - "$PLIST_NEW" "$LABEL" "$HOME_DIR" "${ECHO_HOME:-}" "${ARGS[@]}" <<'PY'
+import plistlib, sys
+out, label, home, env_home, *args = sys.argv[1:]
+d = {"Label": label, "ProgramArguments": args, "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False},
+     "ThrottleInterval": 10, "ProcessType": "Interactive", "WorkingDirectory": home,
+     "StandardOutPath": home + "/logs/launchd.out", "StandardErrorPath": home + "/logs/launchd.err",
+     "EnvironmentVariables": {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", **({"ECHO_HOME": env_home} if env_home else {})}}
+with open(out, "wb") as f:
+    plistlib.dump(d, f)
+PY
+/usr/bin/plutil -lint "$PLIST_NEW" >/dev/null || die "plist gerado é inválido; nada foi alterado"
+
+# 2) ATIVAR com transição limitada (tempo máximo) e rollback.
+# Tempos ajustáveis só para ensaio: ECHO_ACTIVATION_TIMEOUT_S (padrão 30), ECHO_ACTIVATION_POLL_S (padrão 0.5).
+TMO="${ECHO_ACTIVATION_TIMEOUT_S:-30}"; POLL="${ECHO_ACTIVATION_POLL_S:-0.5}"
+case "$TMO" in ''|*[!0-9]*) TMO=30 ;; esac
+TRIES="$(awk -v t="$TMO" -v p="$POLL" 'BEGIN{n=(p>0)?int(t/p):1; print (n<1)?1:n}')"
+loaded() { "$LAUNCHCTL" print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
+nap() { sleep "$POLL"; }
+# Saída do launchctl, sem caminhos e limitada a uma linha curta.
+clean() { printf '%s' "$1" | tr '\n\r' '  ' | sed -e "s#$HOME_DIR#<echo>#g; s#$HOME#~#g" | cut -c1-160; }
+# Espera o job descarregar (bootout é assíncrono). 0 = descarregado; 1 = ainda carregado ao fim do prazo.
+wait_unloaded() { local i=0; while loaded; do i=$((i+1)); [ "$i" -gt "$TRIES" ] && return 1; nap; done; return 0; }
+# bootstrap com novas tentativas limitadas; deixa o último erro em BS_ERR.
+BS_ERR=""
+bootstrap_retry() {
+  local i=0 out
+  while :; do
+    if out="$("$LAUNCHCTL" bootstrap "$DOMAIN" "$PLIST" 2>&1)" && loaded; then return 0; fi
+    BS_ERR="$(clean "$out")"
+    i=$((i+1)); [ "$i" -gt "$TRIES" ] && return 1
+    nap
+  done
+}
+
+WAS_LOADED=0; loaded && WAS_LOADED=1
+HAD_OLD=0; [ -e "$PLIST" ] && HAD_OLD=1
+
+# Descarrega o job anterior ANTES de mexer em qualquer arquivo. Se não descarregar, aborta sem alterar nada.
+if [ "$WAS_LOADED" = 1 ]; then
+  rc=0; out="$("$LAUNCHCTL" bootout "$DOMAIN/$LABEL" 2>&1)" || rc=$?
+  if ! wait_unloaded; then
+    echo "install: o serviço anterior não descarregou (bootout código $rc: $(clean "$out")). Nada foi alterado; a versão anterior segue instalada. Rode '$APP/echoctl restart' e tente de novo." >&2
+    rm -rf "$NEW" "$NEWVENV" "$PLIST_NEW"
+    exit 1
+  fi
+fi
+
+rm -rf "$PREV" "$HOME_DIR/venv.prev" "$HOME_DIR/$LABEL.plist.prev"
+[ -d "$APP" ] && mv "$APP" "$PREV"
+[ -d "$VENV" ] && mv "$VENV" "$HOME_DIR/venv.prev"
+[ "$HAD_OLD" = 1 ] && cp -p "$PLIST" "$HOME_DIR/$LABEL.plist.prev"
+mv "$NEW" "$APP"; mv "$NEWVENV" "$VENV"
+cp "$PLIST_NEW" "$PLIST.tmp.$$" && mv "$PLIST.tmp.$$" "$PLIST"
+
+rollback() {
+  echo "install: ativação falhou (${BS_ERR:-sem detalhe}); restaurando o estado anterior" >&2
+  "$LAUNCHCTL" bootout "$DOMAIN/$LABEL" >/dev/null 2>&1 || true
+  wait_unloaded || echo "install: aviso: o serviço novo não descarregou a tempo" >&2
+  rm -rf "$APP" "$VENV"
+  [ -d "$PREV" ] && mv "$PREV" "$APP"
+  [ -d "$HOME_DIR/venv.prev" ] && mv "$HOME_DIR/venv.prev" "$VENV"
+  if [ "$HAD_OLD" = 1 ]; then cp -p "$HOME_DIR/$LABEL.plist.prev" "$PLIST"; else rm -f "$PLIST"; fi
+  rm -f "$HOME_DIR/$LABEL.plist.prev"
+  if [ "$WAS_LOADED" = 1 ] && ! bootstrap_retry; then
+    echo "install: aviso: arquivos anteriores restaurados, mas o serviço anterior não reativou (${BS_ERR:-sem detalhe}). Rode '$APP/echoctl start'." >&2
+  fi
+  exit 1
+}
+bootstrap_retry || rollback
+
+rm -rf "$PREV" "$HOME_DIR/venv.prev" "$HOME_DIR/$LABEL.plist.prev"
+echo "Echo instalado e ativo ($LABEL). Controle: $APP/echoctl status|stop|start|restart|logs"

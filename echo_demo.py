@@ -519,10 +519,26 @@ def main(argv: Optional[List[str]] = None, out=None, err=None, ombro=None, sleep
         p.error("--usb exige --screen-released: um humano precisa liberar a tela no Ombro antes")
     if not math.isfinite(args.interval) or args.interval < MIN_INTERVAL_S:
         p.error("--interval deve ser finito e >= %s s" % MIN_INTERVAL_S)
-    if args.mascots:
-        import echo_stream
-        return echo_stream.run(args, err, ombro=ombro)
-    return run_usb(args, err, ombro=ombro, sleep=sleep)
+    import echo_runtime as rt         # import tardio: o runtime importa este módulo
+    lock = rt.InstanceLock()          # uma instância por usuário: o serviço instalado e este modo físico se excluem
+    try:
+        lock.acquire()
+    except rt.InstanceBusy:
+        print("recusado: outra instância do Echo (serviço instalado ou modo físico) já usa a tela.", file=err)
+        return rt.EX_BUSY
+    except OSError:
+        print("recusado: diretório do Echo sem os controles exigidos.", file=err)
+        return 3
+    try:
+        with rt.sigterm_as_interrupt():      # SIGTERM = Ctrl-C: limpeza normal e saída 0
+            if args.mascots:
+                import echo_stream
+                return echo_stream.run(args, err, ombro=ombro)
+            return run_usb(args, err, ombro=ombro, sleep=sleep)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        lock.release()
 
 
 if __name__ == "__main__":
