@@ -100,6 +100,22 @@ class Installer(unittest.TestCase):
         self.assertEqual(subprocess.run(["plutil", "-lint", str(self.plist)], capture_output=True).returncode, 0)
         self.assertEqual([c for c in self.calls() if c.startswith("bootstrap")], ["bootstrap gui/501 %s" % self.plist])
 
+    def test_grok_binary_is_absolute_in_the_plist_with_default_and_override(self):
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.home / "app" / "echo_grok_usage.py").is_file())
+        args = plistlib.loads(self.plist.read_bytes())["ProgramArguments"]
+        self.assertEqual(args[args.index("--grok-bin") + 1], str(self.t / "home" / ".grok" / "bin" / "grok"))
+        r = self.install("--grok-bin", "/opt/grok dir/grok")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = plistlib.loads(self.plist.read_bytes())["ProgramArguments"]
+        self.assertEqual(args[args.index("--grok-bin") + 1], "/opt/grok dir/grok")
+        before = self.plist.read_bytes()
+        r = self.install("--grok-bin", "grok")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--grok-bin", r.stderr)
+        self.assertEqual(self.plist.read_bytes(), before)
+
     def test_scripts_never_use_sudo_or_unpinned_installs(self):
         for name in ("install.sh", "uninstall.sh"):
             code = [ln for ln in (ROOT / name).read_text().splitlines() if not ln.lstrip().startswith("#")]

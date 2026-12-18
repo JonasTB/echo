@@ -171,7 +171,7 @@ registrado ou gravado. Pares em ordem binária dos IDs internos, sem repetição
 
 Rodapé "Provider Usage" de altura fixa: um cartão por provedor distinto dos agentes
 em WORKING (sem duplicar), uma linha enquanto couber, depois modo compacto em duas linhas; sem valores, sem
-janelas 5h/7d presumidas, e "consumo indisponível" quando não há dado. Acima de 7 satélites, ou se a órbita não
+janelas 5h/7d presumidas, e "consumo indisponível" quando não há dado. Exceção: o cartão do Grok mostra a franquia real (CP 013, no serviço). Acima de 7 satélites, ou se a órbita não
 couber, entra a grade de cartões, sem omitir ninguém. A faixa de aviso fica reservada.
 
 Arquitetura: uma thread lê a atividade a cada 1 s (`--interval` não vale neste modo), independente do envio, e
@@ -283,3 +283,30 @@ periódica do USB, reconexão física, `launchd` real (KeepAlive/ThrottleInterva
 ## Atualização do serviço (transição limitada)
 
 `install.sh` descarrega o job anterior e espera (até 30 s) ele sair do launchd **antes** de alterar qualquer arquivo; se não sair, aborta sem mudar nada e orienta `echoctl restart`. A ativação nova e a reativação do rollback repetem `bootstrap` dentro do mesmo prazo, e os erros do launchctl são mostrados resumidos e sem caminhos. Se a versão anterior não reativar, a mensagem indica `echoctl start`.
+
+## CP 013: franquia do Grok no rodapé
+
+Só no serviço (`echo_runtime.py`), e só quando `--grok-bin` é informado. O `install.sh` sempre informa
+(`$HOME/.grok/bin/grok`, ou `--grok-bin /caminho/absoluto`). O `--usb` manual continua sem consulta.
+
+**Consulta:** `grok usage --json`, sem shell, sem inferência e sem leitura de credenciais pelo Echo. Começa quando o Echo
+assume a tela e se repete a cada 120 s; prazo de 5 s; saída limitada a 16 KiB; `stderr` descartado. Nunca há duas ao mesmo
+tempo. Ao perder a tela ou encerrar, a consulta em curso é encerrada (só o processo dela, não o serviço do Grok). Em
+reconexões em sequência há um piso de 10 s entre consultas. Só ficam em memória o percentual restante, a janela e o reset;
+a resposta não é gravada nem registrada. O log tem apenas uma frase fixa por mudança (`consumo Grok: ...`).
+
+**Cartão:** percentual restante, janela (semanal ou mensal) e tempo até o reset. Verde acima de 50, amarelo acima de 20
+até 50, vermelho de 0 a 20. A cor indica franquia, não falha do provedor.
+
+| Situação | Cartão |
+| --- | --- |
+| amostra válida | percentual, barra e, se couber, janela e reset |
+| mais de 240 s sem sucesso, ou passou do reset | "desatualizado", sem percentual |
+| CLI ausente, falha, resposta inválida ou sem plano | "consumo indisponível", sem barra |
+
+Com a consulta ligada, o cartão do Grok aparece mesmo sem agente Grok em trabalho, então conta como mais um provedor na
+divisão do rodapé. Não aparece com aviso de fonte indisponível nem na grade (mais de 7 satélites), que não tem rodapé.
+
+**Limites conhecidos:** o formato real da resposta não foi conferido com a CLI real neste desenvolvimento (testes com
+respostas simuladas); se a CLI mudar o formato, o cartão fica neutro. Uma queda brusca do Echo pode deixar a consulta em
+curso (curta) terminar sozinha.

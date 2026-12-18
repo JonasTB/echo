@@ -26,6 +26,7 @@ from typing import Callable, Optional
 
 import echo_capture as ec
 import echo_demo as ed
+import echo_grok_usage as eg
 import echo_observer as eo
 import echo_stream as es
 
@@ -176,7 +177,8 @@ SOURCE_BANNERS = {
 
 class Service:
     def __init__(self, args, log: Log, stop: threading.Event, ombro, clock: Callable[[], float] = time.monotonic,
-                 read: Optional[Callable] = None, roster: Optional[Callable] = None):
+                 read: Optional[Callable] = None, roster: Optional[Callable] = None, usage=None):
+        self.usage = usage          # consulta da franquia Grok (ou None): só trabalha enquanto o Echo tem a tela
         self.args, self.log, self.stop, self.ombro, self.clock, self.read = args, log, stop, ombro, clock, read
         self.roster = roster or (lambda cid: eo._read_openbot(eo._roster_query(("id", cid))))
         self._last = None
@@ -223,7 +225,8 @@ class Service:
             self.note("sessao", "composição lida; Mission Control em execução")
             ids = [m[0] for m in members]
             code, outcome = es.session(self.args, self.log, tela, (channel, lead, members, ids, gen0, self.args.channel_id),
-                                       self.stop, self.clock, None, self.read, self.presence, reload=True)
+                                       self.stop, self.clock, None, self.read, self.presence, reload=True,
+                                       usage=self.usage.card if self.usage else None)
             self.counts[outcome] = self.counts.get(outcome, 0) + 1
             if outcome == es.OUT_SOURCE:
                 self.note("fonte-voltou", "fonte do OpenBot voltou ou mudou; composição será relida")
@@ -258,12 +261,16 @@ class Service:
             self._last = None
             self.log.line("tela assumida")
             try:
+                if self.usage:
+                    self.usage.start()                # primeira consulta já, sem esperar o intervalo
                 self.hold(tela)
             finally:
                 try:
                     tela.fechar()
                 except Exception:  # noqa: BLE001 - liberar é o que importa
                     pass
+                if self.usage:
+                    self.usage.stop()                 # sem tela, sem consulta: cancela e recolhe a que estiver em curso
                 self.log.line("interface USB liberada")
             self.stop.wait(BACKOFF_MIN_S)         # nunca reabre em laço apertado
         return 0
@@ -310,6 +317,7 @@ def main(argv=None, err=None, ombro=None, clock=time.monotonic, read=None, roste
     p.add_argument("--capture", action="store_true", help="atende o echoctl (Visual Feedback sob demanda)")
     p.add_argument("--fps", type=int, choices=(10, 15), default=15)
     p.add_argument("--interval", type=float, default=ed.DEFAULT_INTERVAL_S)
+    p.add_argument("--grok-bin", help="caminho absoluto da CLI do Grok; sem ele o consumo do Grok fica desligado")
     p.add_argument("--metrics", action="store_true", help="métricas agregadas a cada 5 s no log")
     p.add_argument("--stderr", action="store_true", help="registra no stderr em vez do arquivo (diagnóstico em foreground)")
     args = p.parse_args(argv)
@@ -318,6 +326,8 @@ def main(argv=None, err=None, ombro=None, clock=time.monotonic, read=None, roste
         p.error("--channel-id inválido")
     if not (args.interval >= ed.MIN_INTERVAL_S and args.interval == args.interval and args.interval < float("inf")):
         p.error("--interval deve ser finito e >= %s s" % ed.MIN_INTERVAL_S)
+    if args.grok_bin is not None and not os.path.isabs(args.grok_bin):
+        p.error("--grok-bin deve ser um caminho absoluto")
     import echo_mascots
     if not echo_mascots.available():
         print("recusado: falta o pacote mascotinhos==0.2.0 na venv.", file=err)
@@ -359,7 +369,8 @@ def _serve(args, sink, stop, ombro, clock, read, roster) -> int:
             sink.line("recusado: %s" % e)
             return 6
         sink.line("serviço iniciado")
-        code = Service(args, sink, stop, ombro, clock, read, roster).run()
+        usage = eg.GrokUsage(args.grok_bin, log=sink.line) if args.grok_bin else None
+        code = Service(args, sink, stop, ombro, clock, read, roster, usage).run()
         sink.line("serviço encerrado")
         return code
     finally:

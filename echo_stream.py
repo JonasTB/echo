@@ -228,11 +228,13 @@ class Metrics:
 
 def session(args, err, tela, comp, stop: threading.Event, clock: Callable[[], float] = time.monotonic,
             pace: Optional[Callable[[float], None]] = None, read: Optional[Callable] = None,
-            presence: Optional[Callable[[], bool]] = None, reload: bool = False) -> Tuple[int, str]:
+            presence: Optional[Callable[[], bool]] = None, reload: bool = False,
+            usage: Optional[Callable[[], object]] = None) -> Tuple[int, str]:
     """Uma sessão do Mission Control numa tela JÁ assumida (quem assumiu é quem fecha). `comp` = (canal, líder, membros,
     ids, geração, id do canal). Devolve (código, como terminou): parada pedida, USB perdido (envio falhou ou `presence`
     disse que a tela sumiu, mesmo com quadro estático), fonte voltou/mudou (só com `reload`: o serviço relê a composição)
-    ou erro fatal da fonte. Captura, aquisição e socket são DA SESSÃO: nada disso sobrevive a ela."""
+    ou erro fatal da fonte. Captura, aquisição e socket são DA SESSÃO: nada disso sobrevive a ela. `usage` devolve o cartão
+    de franquia do momento (leitura de memória, sem E/S); a consulta em si não é da sessão."""
     cid, channel, lead, members, ids, gen0 = comp[5], comp[0], comp[1], comp[2], comp[3], comp[4]
     pace = pace or stop.wait
     period = 1.0 / args.fps
@@ -242,7 +244,7 @@ def session(args, err, tela, comp, stop: threading.Event, clock: Callable[[], fl
     started = False
     metrics = Metrics(clock, (lambda line: print(line, file=err)) if getattr(args, "metrics", False) else None)
     code, outcome, applied, sent, sent_rev = 0, OUT_STOP, None, None, 0
-    view = None
+    view = card = None
     try:                                           # tudo o que for aberto abaixo fecha mesmo se uma etapa da abertura falhar
         hub, server = _start_capture(args, err, clock)
         acquirer = Acquirer(cid, ids, gen0, args.interval, slot, astop, read=read, clock=clock,
@@ -267,16 +269,18 @@ def session(args, err, tela, comp, stop: threading.Event, clock: Callable[[], fl
                 break
             now = clock()
             current = _visual(snap)
-            if current != applied:                 # retrato diferente: só aí as transições chegam aos Animadores
+            latest = usage() if usage and not snap.banner else None
+            if current != applied or latest != card:   # só mudança visível: retrato ou cartão de franquia
                 for aid, mascot in zip(ids, mascots):
                     mascot.set_working(aid in snap.working and not snap.banner, now)
                 view = ed.build_view(channel, lead, members, {a: "" for a in snap.working} if not snap.banner else None,
-                                     snap.banner, links=snap.links, providers=snap.providers, links_off=snap.links_off)
-                if applied is not None:
+                                     snap.banner, links=snap.links, providers=snap.providers, links_off=snap.links_off,
+                                     usage=latest)
+                if applied is not None and current != applied:
                     metrics.change()
-                applied = current
+                applied, card = current, latest
             # animado, estático ainda não enviado, ou (com captura) revisão nova após uma interrupção que o laço não viu
-            if any(m.working for m in mascots) or view.links or sent != current or sent_rev != snap.rev:
+            if any(m.working for m in mascots) or view.links or sent != (current, card) or sent_rev != snap.rev:
                 t0 = time.perf_counter()
                 img = ed.to_native(ed.render_mascot_view(view, mascots, geom, now), args.flip)
                 copy = img.copy() if hub and not snap.banner else None        # banner nunca é capturável
@@ -287,7 +291,7 @@ def session(args, err, tela, comp, stop: threading.Event, clock: Callable[[], fl
                 metrics.frame((t1 - t0) * 1000, (t2 - t1) * 1000)
                 if copy is not None:
                     hub.publish(copy, snap.rev, metrics.accepted, rendered)
-                sent, sent_rev = current, snap.rev
+                sent, sent_rev = (current, card), snap.rev
             deadline += period
             late = clock()
             if deadline <= late:                   # prazo vencido: descarta (nunca acumula quadros atrasados)

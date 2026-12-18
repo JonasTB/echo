@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import echo_demo as ed  # noqa: E402
+import echo_grok_usage as eg  # noqa: E402
 import echo_mascots as em  # noqa: E402
 import echo_orbit  # noqa: E402
 import echo_observer as eo  # noqa: E402
@@ -1064,6 +1065,98 @@ class Cli(unittest.TestCase):
         names = [ln.split("==")[0] for ln in text.splitlines() if ln and not ln.startswith("#")]
         self.assertEqual(sorted(names), ["importlib-resources", "libusb-package", "mascotinhos", "pillow", "pycryptodome", "pyusb"])
         self.assertTrue(all("--hash=sha256:" in ln for ln in text.splitlines() if ln and not ln.startswith("#")))
+
+
+@needs_oa
+class GrokCard(unittest.TestCase):
+    """CP 013: cartão da franquia do Grok no rodapé fixo. Dados SINTÉTICOS."""
+    OK = eg.Card("ok", 72, "semanal", "2d 4h")
+    OTHERS = ["Aa%02d" % i for i in range(20)]          # ordenam antes de "Grok"
+
+    def draw(self, card, n=1, index=0):
+        box, mode = em.provider_slots(n)[index]
+        img = Image.new("RGB", (1280, 720), echo_orbit.BG)
+        with Spy() as spy:
+            ed.draw_usage_card(img, box, mode, "Grok", card)
+        return img, box, mode, spy.items
+
+    def pixels(self, img, box, colour):
+        return sum(1 for p in img.crop((box.x, box.y, box.x + box.w, box.y + box.h)).getdata() if p == colour)
+
+    def test_exact_colour_thresholds(self):
+        for pct, colour in ((100, echo_orbit.GREEN), (51, echo_orbit.GREEN), (50, echo_orbit.GOLD_RING),
+                            (21, echo_orbit.GOLD_RING), (20, ed.USAGE_RED), (0, ed.USAGE_RED)):
+            self.assertEqual(ed.usage_color(pct), colour, pct)
+            img, box, _, texts = self.draw(eg.Card("ok", pct, "semanal", ""))
+            self.assertIn("%d%%" % pct, [t for t, _ in texts])
+            filled = self.pixels(img, em.Box(box.x + 14, box.y + 40, box.w - 28, 6), colour)
+            self.assertEqual(filled > 0, pct > 0, pct)                      # 0%: só a trilha vazia
+            self.assertGreater(self.pixels(img, box, echo_orbit.PANEL), box.w * box.h // 2)   # fundo nunca é alerta
+            self.assertEqual(self.pixels(img, box, echo_orbit.ALERT), 0)
+
+    def test_every_state_and_size_fits_its_slot_without_clipping_or_overlap(self):
+        cards = (self.OK, eg.Card("ok", 100, "mensal", "30d 23h"), eg.Card("ok", 1, "semanal", ""), eg.STALE, eg.UNAVAILABLE)
+        for n in (1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 18):
+            for card in cards:
+                img, box, mode, texts = self.draw(card, n, n - 1)
+                shown = [t for t, _ in texts if t]
+                self.assertIn("Grok", shown, (n, card))
+                for i, (t, b) in enumerate(texts):
+                    if not t:
+                        continue
+                    self.assertTrue(box.x <= b[0] and b[2] <= box.x + box.w and box.y <= b[1] and b[3] <= box.y + box.h,
+                                    (n, card, t, b, box))
+                    self.assertNotIn("...", t)
+                    for u, c in texts[i + 1:]:
+                        if u:
+                            self.assertFalse(b[0] < c[2] and c[0] < b[2] and b[1] < c[3] and c[1] < b[3], (n, card, t, u))
+                if card.state == "ok":
+                    self.assertIn("%d%%" % card.percent, shown)
+                    if card.countdown and box.h >= 39:
+                        self.assertTrue(any(card.countdown in t for t in shown), (n, card, shown))
+                else:
+                    self.assertFalse(any("%" in t or "reset" in t for t in shown), (n, card))
+                    self.assertEqual(self.pixels(img, box, echo_orbit.SOLID), 0)      # sem barra
+
+    def test_neutral_labels(self):
+        for n, stale, gone in ((1, "desatualizado", "consumo indisponível"), (8, "desat.", "—")):
+            self.assertIn(stale, [t for t, _ in self.draw(eg.STALE, n)[3]])
+            self.assertIn(gone, [t for t, _ in self.draw(eg.UNAVAILABLE, n)[3]])
+
+    def test_wide_card_shows_window_and_reset_and_a_minimum_visible_bar(self):
+        self.assertIn("semanal · reset 2d 4h", [t for t, _ in self.draw(self.OK)[3]])
+        self.assertIn("mensal", [t for t, _ in self.draw(eg.Card("ok", 40, "mensal", ""))[3]])
+        img, box, _, _ = self.draw(eg.Card("ok", 1, "semanal", ""), 1)
+        row = img.crop((box.x + 14, box.y + 43, box.x + box.w - 14, box.y + 44))
+        self.assertGreaterEqual(sum(1 for p in row.getdata() if p == ed.USAGE_RED), 3)
+
+    def test_view_adds_grok_only_when_the_query_is_enabled_and_never_with_a_banner(self):
+        members = members_of(3)
+        working = {"id00": "claude"}
+        self.assertEqual(ed.build_view("Echo", "id00", members, working).providers, ("Claude",))
+        view = ed.build_view("Echo", "id00", members, working, usage=self.OK)
+        self.assertEqual((view.providers, view.usage), (("Claude", "Grok"), self.OK))
+        both = ed.build_view("Echo", "id00", members, {"id00": "grok"}, usage=self.OK)
+        self.assertEqual(both.providers, ("Grok",))
+        for view in (ed.build_view("Echo", "id00", members, working, "FONTE INDISPONÍVEL", usage=self.OK),
+                     ed.build_view("Echo", "id00", members, None, usage=self.OK)):
+            self.assertEqual((view.providers, view.usage), ((), None))
+
+    def test_only_the_grok_slot_changes_and_the_footer_keeps_its_fixed_height(self):
+        members = members_of(6)
+        for n in (0, 2, 4, 7, 12):
+            names = tuple(self.OTHERS[:n]) + ("Grok",)
+            view = ed.build_view("Echo", "id00", members, {"id00": "codex"}, providers=names, usage=self.OK)
+            mascots, geom = em.build([m[0] for m in members], "id00")
+            with_card = ed.render_mascot_view(view, mascots, geom, 1.0)
+            plain = ed.render_mascot_view(ed.build_view("Echo", "id00", members, {"id00": "codex"}, providers=view.providers),
+                                          mascots, geom, 1.0)
+            box, _ = em.provider_slots(len(view.providers))[view.providers.index("Grok")]
+            diff = ImageChops.difference(with_card, plain).getbbox()
+            self.assertIsNotNone(diff, n)
+            self.assertTrue(box.x <= diff[0] and diff[2] <= box.x + box.w and box.y <= diff[1] and diff[3] <= box.y + box.h,
+                            (n, diff, box))
+            self.assertLessEqual(box.y + box.h, em.FOOTER.y + em.FOOTER.h)
 
 
 if __name__ == "__main__":

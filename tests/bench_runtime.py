@@ -1,6 +1,6 @@
 """Gate de desempenho do CP 012 (r2). SINTÉTICO: driver/USB e fonte simulados; mede o CÓDIGO do Echo, não o USB real.
 
-    VENV/bin/python -B tests/bench_runtime.py ativo   [--janelas 5] [--aquecimento 10]
+    VENV/bin/python -B tests/bench_runtime.py ativo   [--janelas 5] [--aquecimento 10] [--grok]
     VENV/bin/python -B tests/bench_runtime.py ocioso  [--segundos 300]
 
 ativo : laço de quadros real (es.run -> es.session) com seis agentes, dois animando o tempo todo, custo de envio 20 ms.
@@ -8,9 +8,13 @@ ativo : laço de quadros real (es.run -> es.session) com seis agentes, dois anim
         descartes <= 1 por janela. Saída 0 se todas as janelas passam, 1 se alguma falha.
 ocioso: tela AUSENTE (fictícia) por --segundos: CPU <= 1% de um núcleo, crescimento de RSS <= 10 MiB, zero renderização, zero
         leituras da fonte, zero quadros; depois a tela reaparece e mede a latência até o primeiro quadro (<= 10 s).
+--grok (CP 013): liga a consulta real de franquia sobre uma CLI FICTÍCIA (script local, sem rede), a cada 10 s, com o cartão
+no rodapé; a linha final traz quantas consultas rodaram e o estado do cartão.
 Não prova: custo real de enumerar o USB, latência de reconexão física, nem o desempenho do driver real.
 """
 import argparse
+import contextlib
+import functools
 import json
 import os
 import resource
@@ -34,9 +38,28 @@ def rss_mib():
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024 * 1024 if sys.platform == "darwin" else 1024)
 
 
+@contextlib.contextmanager
+def grok_on():
+    """Worker real + CLI fictícia, injetados na sessão do laço (o harness usa es.run, que não liga a consulta)."""
+    import echo_grok_usage as eg
+    with tempfile.TemporaryDirectory(prefix="echo-grok-bench-") as tmp:
+        cli, calls = Path(tmp) / "grok", Path(tmp) / "calls"
+        cli.write_text("#!/bin/sh\necho x >> '%s'\nprintf '%%s' '{\"status\":\"ok\",\"usedPercent\":28,\"period\":\"weekly\","
+                       "\"resetsAt\":\"2099-01-01T00:00:00Z\"}'\n" % calls)
+        cli.chmod(0o755)
+        usage = eg.GrokUsage(str(cli), interval=10, min_gap=0)
+        usage.calls = lambda: len(calls.read_text().split()) if calls.exists() else 0
+        with mock.patch.object(h.es, "session", functools.partial(h.es.session, usage=usage.card)):
+            usage.start()
+            try:
+                yield usage
+            finally:
+                usage.stop()
+
+
 def active(a):
-    windows = []
-    with h.Scene(bind=False, capture=False, cost=0.02) as scene:
+    windows, grok = [], None
+    with (grok_on() if a.grok else contextlib.nullcontext()) as usage, h.Scene(bind=False, capture=False, cost=0.02) as scene:
         time.sleep(a.aquecimento)
         m = scene.metrics
         for i in range(a.janelas):
@@ -52,8 +75,12 @@ def active(a):
             windows.append(row)
             print(json.dumps(row), flush=True)
         code_before = scene.code
+        if usage:
+            grok = {"consultas": usage.calls(), "cartao": usage.card().state}
     ok = all(w["ok"] for w in windows) and code_before is None
-    print(json.dumps({"modo": "ativo", "janelas": len(windows), "veredito": "OK" if ok else "FALHOU"}))
+    if a.grok:
+        ok = ok and grok["consultas"] >= 2 and grok["cartao"] == "ok"
+    print(json.dumps({"modo": "ativo", "janelas": len(windows), "grok": grok, "veredito": "OK" if ok else "FALHOU"}))
     return 0 if ok else 1
 
 
@@ -113,6 +140,7 @@ def main():
     s = sub.add_parser("ativo")
     s.add_argument("--janelas", type=int, default=5)
     s.add_argument("--aquecimento", type=float, default=10)
+    s.add_argument("--grok", action="store_true", help="com a consulta de franquia (CLI fictícia)")
     s = sub.add_parser("ocioso")
     s.add_argument("--segundos", type=float, default=300)
     a = p.parse_args()

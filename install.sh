@@ -1,6 +1,7 @@
 #!/bin/bash
 # Echo CP 012: instala o serviço do usuário (LaunchAgent). Sem sudo. Idempotente, com rollback se a ativação falhar.
-# Uso: install.sh --channel-id ID --ombro-src DIR [--flip] [--no-capture] [--python PY] [--no-pip]
+# Uso: install.sh --channel-id ID --ombro-src DIR [--flip] [--no-capture] [--python PY] [--grok-bin PATH] [--no-pip]
+#   --grok-bin  : CLI do Grok, caminho absoluto, para o consumo no rodapé. Padrão: $HOME/.grok/bin/grok (ausente = cartão neutro).
 #   --ombro-src : pasta da referência pinada do Ombro (só lida; os 3 arquivos do driver são copiados e conferidos por SHA-256)
 #   --python    : python3 usado para criar a venv. Padrão: o primeiro python >= 3.11 achado (Pillow 13.0.0 pinado exige 3.11);
 #                 o /usr/bin/python3 da Apple (3.9) NÃO serve. Instale um, p. ex. `brew install python`.
@@ -13,13 +14,14 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 die() { echo "install: $*" >&2; exit 1; }
 
 [ "$(id -u)" -ne 0 ] || die "não rode como root nem com sudo: o Echo é um serviço do usuário."
-CHANNEL="" OMBRO="" FLIP=0 CAPTURE=1 PYBIN="" PIP=1
+CHANNEL="" OMBRO="" FLIP=0 CAPTURE=1 PYBIN="" PIP=1 GROK="${HOME:-}/.grok/bin/grok"
 MIN_MINOR=11   # piso de Python 3.x das dependências pinadas (requirements-demo.txt)
 while [ $# -gt 0 ]; do
   case "$1" in
     --channel-id) [ $# -ge 2 ] || die "falta valor de --channel-id"; CHANNEL="$2"; shift 2 ;;
     --ombro-src) [ $# -ge 2 ] || die "falta valor de --ombro-src"; OMBRO="$2"; shift 2 ;;
     --python) [ $# -ge 2 ] || die "falta valor de --python"; PYBIN="$2"; shift 2 ;;
+    --grok-bin) [ $# -ge 2 ] || die "falta valor de --grok-bin"; GROK="$2"; shift 2 ;;
     --flip) FLIP=1; shift ;;
     --no-capture) CAPTURE=0; shift ;;
     --no-pip) PIP=0; shift ;;
@@ -27,6 +29,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [[ "$CHANNEL" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$ ]] || die "--channel-id ausente ou inválido"
+[[ "$GROK" = /* ]] || die "--grok-bin deve ser um caminho absoluto"
 [ -n "$OMBRO" ] && [ -d "$OMBRO" ] || die "--ombro-src ausente ou não é uma pasta"
 OMBRO="$(cd "$OMBRO" && pwd -P)"
 [ "$PIP" = 1 ] || MIN_MINOR=9
@@ -64,7 +67,7 @@ chmod 700 "$HOME_DIR" "$HOME_DIR/logs"
 NEW="$HOME_DIR/app.new" PREV="$HOME_DIR/app.prev"
 rm -rf "$NEW"; mkdir -p "$NEW/driver"
 trap 'rm -rf "$NEW"' EXIT
-for f in echo_capture.py echo_demo.py echo_mascots.py echo_observer.py echo_orbit.py echo_runtime.py echo_stream.py echoctl requirements-demo.txt THIRD_PARTY_NOTICES.md README.md; do
+for f in echo_capture.py echo_demo.py echo_grok_usage.py echo_mascots.py echo_observer.py echo_orbit.py echo_runtime.py echo_stream.py echoctl requirements-demo.txt THIRD_PARTY_NOTICES.md README.md; do
   [ -f "$SRC/$f" ] || die "falta $SRC/$f"
   cp "$SRC/$f" "$NEW/$f"
 done
@@ -87,7 +90,7 @@ fi
 
 PLIST_NEW="$HOME_DIR/$LABEL.plist.new"
 trap 'rm -rf "$NEW" "$NEWVENV" "$PLIST_NEW"' EXIT
-ARGS=("$VENV/bin/python" "$APP/echo_runtime.py" --channel-id "$CHANNEL" --ombro-dir "$APP/driver")
+ARGS=("$VENV/bin/python" "$APP/echo_runtime.py" --channel-id "$CHANNEL" --ombro-dir "$APP/driver" --grok-bin "$GROK")
 [ "$CAPTURE" = 1 ] && ARGS+=(--capture)
 [ "$FLIP" = 1 ] && ARGS+=(--flip)
 /usr/bin/python3 -B - "$PLIST_NEW" "$LABEL" "$HOME_DIR" "${ECHO_HOME:-}" "${ARGS[@]}" <<'PY'

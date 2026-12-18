@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import echo_capture as ec  # noqa: E402
 import echo_demo as ed  # noqa: E402
+import echo_grok_usage as eg  # noqa: E402
 import echo_mascots as em  # noqa: E402
 import echo_observer as eo  # noqa: E402
 import echo_runtime as rt  # noqa: E402
@@ -560,6 +561,151 @@ class Pieces(unittest.TestCase):
         text = (ROOT / "echo_runtime.py").read_text()
         for forbidden in ("ombro-screen", "Ombro.app", "sys.path.insert", "subprocess", "os.system"):
             self.assertNotIn(forbidden, text)
+
+
+class FakeUsage:
+    """Consulta do Grok fictícia: só registra início/parada e devolve o cartão que o teste escolher."""
+
+    def __init__(self, usb):
+        self.usb, self.events, self.current = usb, [], eg.UNAVAILABLE
+
+    def start(self):
+        self.events.append(("start", self.usb.claimed))
+
+    def stop(self):
+        self.events.append(("stop", self.usb.claimed))
+
+    def card(self):
+        return self.current
+
+
+@needs_oa
+class GrokLifecycle(Lifecycle):
+    """CP 013: a consulta da franquia acompanha a posse da tela e o cartão redesenha o quadro estático."""
+
+    def launch(self, usage):
+        self.rendered = []
+        real = ed.render_mascot_view
+
+        def spy(view, *a):
+            self.rendered.append(view)
+            return real(view, *a)
+        patcher = mock.patch.object(ed, "render_mascot_view", spy)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        service = rt.Service(self.args, self.log, self.stop, self.usb.ombro, read=self.src.read, roster=self.src.roster,
+                             usage=usage)
+        self.thread = threading.Thread(target=service.run, name="svc")
+        self.thread.start()
+        self.addCleanup(self.finish)
+
+    def cards(self):
+        return [v.usage for v in self.rendered]
+
+    def test_no_query_without_the_screen_then_start_on_ready_stop_on_disconnect_and_again_on_reconnect(self):
+        usage = FakeUsage(self.usb)
+        self.usb.present = False
+        self.launch(usage)
+        self.assertTrue(wait_for(lambda: self.usb.enumerations >= 3))
+        self.assertEqual(usage.events, [])
+        self.usb.busy = OSError(errno.EBUSY, "ocupada")
+        self.usb.present = True
+        self.assertTrue(wait_for(lambda: self.usb.attempts >= 2))
+        self.assertEqual(usage.events, [])
+        self.usb.busy = None
+        self.assertTrue(wait_for(lambda: self.usb.frames >= 1))
+        self.assertEqual(usage.events, [("start", 1)])
+        self.usb.present = False
+        self.assertTrue(wait_for(lambda: len(usage.events) == 2))
+        self.assertEqual(usage.events[-1], ("stop", 0))            # tela já liberada
+        self.usb.present = True
+        self.assertTrue(wait_for(lambda: len(usage.events) == 3))
+        self.stopped()
+        self.assertEqual([e for e, _ in usage.events], ["start", "stop", "start", "stop"])
+
+    def test_static_frame_is_resent_when_percent_countdown_or_staleness_change_and_only_then(self):
+        usage = FakeUsage(self.usb)
+        usage.current = eg.Card("ok", 72, "semanal", "2d 4h")
+        self.launch(usage)
+        self.assertTrue(wait_for(lambda: self.usb.frames >= 1))
+        time.sleep(0.6)                                             # várias aquisições e períodos de quadro
+        self.assertEqual(self.usb.frames, 1)
+        for card in (eg.Card("ok", 71, "semanal", "2d 4h"), eg.Card("ok", 71, "semanal", "2d 3h"), eg.STALE,
+                     eg.UNAVAILABLE, eg.Card("ok", 5, "mensal", "")):
+            before = self.usb.frames
+            usage.current = card
+            self.assertTrue(wait_for(lambda: self.usb.frames > before), card)
+            time.sleep(0.3)
+            self.assertEqual((self.usb.frames, self.cards()[-1]), (before + 1, card))
+            self.assertIn("Grok", self.rendered[-1].providers)
+        self.stopped()
+        self.assertIn('"state_changes": 0', self.log_text() or '"state_changes": 0')
+        self.assertIsNone(self.cards()[-1])                        # quadro "encerrado" não mostra franquia
+
+    def test_source_unavailable_hides_the_card(self):
+        usage = FakeUsage(self.usb)
+        usage.current = eg.Card("ok", 72, "semanal", "2d 4h")
+        self.launch(usage)
+        self.assertTrue(wait_for(lambda: self.usb.frames >= 1))
+        self.src.read_error = eo.SourceUnavailable("simulada")
+        self.assertTrue(wait_for(lambda: self.rendered and self.rendered[-1].banner))
+        self.assertIsNone(self.rendered[-1].usage)
+        self.assertEqual(self.rendered[-1].providers, ())
+
+    def cli(self, body):
+        path = self.d / "grok"
+        path.write_text("#!/bin/sh\necho $$ >> '%s'\n%s\n" % (self.d / "pids", body))
+        path.chmod(0o755)
+        return str(path)
+
+    def pids(self):
+        f = self.d / "pids"
+        return [int(x) for x in f.read_text().split()] if f.exists() else []
+
+    def test_disconnect_cancels_and_reaps_the_query_in_progress(self):
+        usage = eg.GrokUsage(self.cli("exec sleep 30"), log=self.log.line, min_gap=0)
+        self.launch(usage)
+        self.assertTrue(wait_for(lambda: self.pids()))
+        self.usb.present = False
+        self.assertTrue(wait_for(lambda: not usage._thread.is_alive(), 5))
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.pids()[0], 0)
+        self.assertEqual(self.usb.claimed, 0)
+
+    def test_unavailable_grok_leaves_echo_running_with_neutral_card_and_one_fixed_log_line(self):
+        usage = eg.GrokUsage(self.cli("echo SEGREDO; echo SEGREDO >&2; exit 1"), log=self.log.line)
+        self.launch(usage)
+        self.assertTrue(wait_for(lambda: self.pids() and "consumo Grok" in self.log_text()))
+        self.assertTrue(wait_for(lambda: self.usb.frames >= 1))
+        self.assertEqual(self.cards()[-1], eg.UNAVAILABLE)
+        self.stopped()
+        text = self.log_text()
+        self.assertEqual(text.count("consumo Grok: indisponível (falha na consulta)"), 1)
+        self.assertNotIn("SEGREDO", text)
+        self.assertEqual(len(self.pids()), 1)                       # próxima tentativa só no ciclo seguinte
+
+    def test_grok_bin_is_optional_and_must_be_absolute(self):
+        seen = []
+
+        class Spy:
+            def __init__(self, *a):
+                seen.append(a[-1])
+
+            def run(self):
+                return 0
+        base = ["--channel-id", "c", "--ombro-dir", str(self.d), "--stderr"]
+        with mock.patch.object(rt, "Service", Spy):
+            for extra in ((), ("--grok-bin", "/nao/existe/grok")):
+                self.assertEqual(rt.main(base + list(extra), err=io.StringIO(), ombro=self.usb.ombro,
+                                         install_signals=False), 0)
+            with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                rt.main(base + ["--grok-bin", "grok"], err=io.StringIO(), ombro=self.usb.ombro, install_signals=False)
+        self.assertIsNone(seen[0])
+        self.assertEqual(seen[1].path, "/nao/existe/grok")
+
+
+for _name in [n for n in vars(Lifecycle) if n.startswith("test_")]:
+    setattr(GrokLifecycle, _name, None)
 
 
 if __name__ == "__main__":
