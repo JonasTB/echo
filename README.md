@@ -310,3 +310,28 @@ divisão do rodapé. Não aparece com aviso de fonte indisponível nem na grade 
 **Limites conhecidos:** o formato real da resposta não foi conferido com a CLI real neste desenvolvimento (testes com
 respostas simuladas); se a CLI mudar o formato, o cartão fica neutro. Uma queda brusca do Echo pode deixar a consulta em
 curso (curta) terminar sozinha.
+
+## CP 014-A: franquia do Antigravity no rodapé
+
+Só no serviço, e só quando `--agy-bin` é informado. O `install.sh` sempre informa (`$HOME/.local/bin/agy`, ou
+`--agy-bin /caminho/absoluto`). O cartão do Grok (CP 013) não muda e os dois funcionam juntos ou separados.
+
+**Consulta:** `agy usage --json`, mesmas salvaguardas do Grok (sem shell, `stderr` descartado, 5 s, 16 KiB, ciclo de 120 s só
+enquanto o Echo tem a tela, piso de 10 s entre reconexões, cancelamento do próprio processo, estado independente do Grok,
+nada gravado além de uma frase fixa por mudança: `consumo Antigravity: ...`). Nenhuma credencial é lida pelo Echo.
+
+**Leitura:** `command.data.groups[].buckets[]` com `id`, `name`, `window` (`5h` ou `weekly`), `remaining_fraction` (0 a 1) e,
+opcionalmente, `reset_time` (ISO-8601 com fuso). Fração inválida, não finita ou fora de 0..1 descarta o bucket; percentual
+arredondado para baixo; reset ausente ou inválido mantém o percentual sem contagem regressiva. Por janela vale o **menor**
+restante válido (desempate pelo menor `id`); no máximo **2 cartões** (5h e semanal), cada um com o rótulo compacto do grupo
+(`Antigravity · <grupo>`). O grupo de origem é sempre exibido; grupos distintos nunca são fundidos, mesmo com ids de bucket iguais (o Echo não
+infere escopo compartilhado). O percentual é do grupo mostrado, nunca da conta inteira, e limites não são somados.
+
+| Situação | Cartão |
+| --- | --- |
+| amostra válida | um cartão por janela (5h, semanal) |
+| mais de 240 s sem sucesso, ou janela passou do reset | "desatualizado" (a janela vencida isoladamente) |
+| CLI ausente, falha, resposta inválida ou sem franquia válida | um cartão neutro "Antigravity" |
+
+**Limites conhecidos:** o contrato foi informado pelo Maestro; o desenvolvimento usou apenas respostas simuladas escritas à
+mão. Empate de percentual: menor id do bucket e, persistindo, menor nome de grupo.

@@ -191,6 +191,7 @@ def fetch(path: str, stop: threading.Event, timeout: float = TIMEOUT_S) -> bytes
 
 class GrokUsage:
     """`start` quando o Echo assume a tela; `stop` quando a perde ou encerra. A amostra fica no objeto (só memória)."""
+    THREAD = "echo-grok"
 
     def __init__(self, path: str, log: Optional[Callable[[str], None]] = None, interval: float = INTERVAL_S,
                  timeout: float = TIMEOUT_S, min_gap: float = MIN_GAP_S,
@@ -210,7 +211,7 @@ class GrokUsage:
         if self._thread is not None and self._thread.is_alive():
             return                                    # nunca dois workers (nem duas consultas ao mesmo tempo)
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, args=(self._stop,), name="echo-grok", daemon=True)
+        self._thread = threading.Thread(target=self._run, args=(self._stop,), name=self.THREAD, daemon=True)
         self._thread.start()
 
     def stop(self) -> None:

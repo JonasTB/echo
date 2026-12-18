@@ -652,6 +652,47 @@ class GrokLifecycle(Lifecycle):
         self.assertIsNone(self.rendered[-1].usage)
         self.assertEqual(self.rendered[-1].providers, ())
 
+    def test_antigravity_cards_follow_the_screen_and_resend_the_static_frame_only_on_change(self):
+        import echo_agy_usage as ea
+        grok, agy = FakeUsage(self.usb), FakeUsage(self.usb)
+        grok.current = eg.Card("ok", 72, "semanal", "2d 4h")
+        two = ea.cards_of((ea.Entry("Pro", eg.Sample(72, "5h", None, 1.0, 1.0)), ea.Entry("Pro", eg.Sample(40, "semanal", None, 1.0, 1.0))),
+                          1.0, 1.0)
+        agy.current = two
+        self.launch(ea.Usages(grok, agy))
+        self.assertTrue(wait_for(lambda: self.usb.frames >= 1))
+        time.sleep(0.6)
+        self.assertEqual(self.usb.frames, 1)                         # nada mudou: nenhum reenvio
+        view = self.rendered[-1]
+        self.assertEqual((view.usage, view.agy), (grok.current, two))
+        self.assertIn("Antigravity 5h", view.providers)
+        for change in (ea.cards_of(None, 0, 0), ea.cards_of((ea.Entry("Pro", eg.Sample(71, "5h", None, 1.0, 1.0)),), 1.0, 1.0)):
+            before = self.usb.frames
+            agy.current = change
+            self.assertTrue(wait_for(lambda: self.usb.frames > before))
+            time.sleep(0.3)
+            self.assertEqual((self.usb.frames, self.rendered[-1].agy, self.rendered[-1].usage), (before + 1, change, grok.current))
+        before = self.usb.frames
+        grok.current = eg.STALE                                       # estado do Grok independente do Antigravity
+        self.assertTrue(wait_for(lambda: self.usb.frames > before))
+        self.assertEqual((self.rendered[-1].usage, self.rendered[-1].agy), (eg.STALE, change))
+        self.stopped()
+        self.assertEqual([e for e, _ in grok.events], ["start", "stop"])
+        self.assertEqual([e for e, _ in agy.events], ["start", "stop"])
+        self.assertEqual(agy.events[0], ("start", 1))                 # só com a tela assumida
+        self.assertEqual(agy.events[-1], ("stop", 0))
+
+    def test_antigravity_alone_hides_with_the_source_banner(self):
+        import echo_agy_usage as ea
+        agy = FakeUsage(self.usb)
+        agy.current = ea.cards_of(None, 0, 0)
+        self.launch(ea.Usages(None, agy))
+        self.assertTrue(wait_for(lambda: self.usb.frames >= 1))
+        self.assertEqual(self.rendered[-1].providers, ("Antigravity",))
+        self.src.read_error = eo.SourceUnavailable("simulada")
+        self.assertTrue(wait_for(lambda: self.rendered and self.rendered[-1].banner))
+        self.assertEqual((self.rendered[-1].agy, self.rendered[-1].providers), ((), ()))
+
     def cli(self, body):
         path = self.d / "grok"
         path.write_text("#!/bin/sh\necho $$ >> '%s'\n%s\n" % (self.d / "pids", body))
@@ -702,6 +743,12 @@ class GrokLifecycle(Lifecycle):
                 rt.main(base + ["--grok-bin", "grok"], err=io.StringIO(), ombro=self.usb.ombro, install_signals=False)
         self.assertIsNone(seen[0])
         self.assertEqual(seen[1].path, "/nao/existe/grok")
+        with mock.patch.object(rt, "Service", Spy):
+            self.assertEqual(rt.main(base + ["--agy-bin", "/nao/existe/agy"], err=io.StringIO(), ombro=self.usb.ombro,
+                                     install_signals=False), 0)
+            with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                rt.main(base + ["--agy-bin", "agy"], err=io.StringIO(), ombro=self.usb.ombro, install_signals=False)
+        self.assertEqual((seen[2].agy.path, seen[2].grok), ("/nao/existe/agy", None))
 
 
 for _name in [n for n in vars(Lifecycle) if n.startswith("test_")]:

@@ -24,6 +24,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+import echo_agy_usage as ea
 import echo_grok_usage as eg
 import echo_mascots as em
 import echo_observer as eo
@@ -67,6 +68,7 @@ class View:
     tag: Optional[str] = None                          # rótulo de fixture na prévia (nunca em execução operacional)
     links_off: bool = False                            # associações indisponíveis (só a faixa avisa)
     usage: Optional[eg.Card] = None                    # franquia do Grok (só no serviço, com a consulta ligada)
+    agy: Tuple[ea.AgyCard, ...] = ()                   # franquia do Antigravity: 1 cartão neutro ou 1 por janela (até 2)
 
 
 PROVIDER_NAMES = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "grok": "Grok",
@@ -92,7 +94,7 @@ def display_name(name: str) -> str:
 
 def build_view(channel: str, lead_id: Optional[str], members: List[tuple], working: Optional[Dict[str, str]],
                banner: Optional[str] = None, links: tuple = (), providers: Optional[Tuple[str, ...]] = None,
-               tag: Optional[str] = None, links_off: bool = False, usage: Optional[eg.Card] = None) -> View:
+               tag: Optional[str] = None, links_off: bool = False, usage=None) -> View:
     """members: (agent_id, nome, ...) da composição; working: agent_id -> provedor efetivo (None = sem atividade válida).
     links: (id origem, id destino, direcional) com evidência real; providers: já normalizados (senão vêm de `working`)."""
     names = [display_name(m[1]) for m in members]
@@ -108,10 +110,16 @@ def build_view(channel: str, lead_id: Optional[str], members: List[tuple], worki
         providers = ()
     elif providers is None:
         providers = provider_labels(working.values())
+    agy: Tuple[ea.AgyCard, ...] = ()
+    if isinstance(usage, ea.UsageSet):                # Grok e/ou Antigravity ligados
+        usage, agy = usage.grok, usage.agy
     if banner or working is None:
-        usage = None
-    elif usage is not None:            # com a consulta ligada o cartão Grok existe mesmo sem agente Grok trabalhando
-        providers = tuple(sorted(set(providers) | {PROVIDER_NAMES["grok"]}))
+        usage, agy = None, ()
+    else:
+        if usage is not None:          # com a consulta ligada o cartão Grok existe mesmo sem agente Grok trabalhando
+            providers = tuple(sorted(set(providers) | {PROVIDER_NAMES["grok"]}))
+        if agy:                        # o(s) cartão(ões) do Antigravity substitui(em) o rótulo genérico do provedor
+            providers = tuple(sorted((set(providers) - {PROVIDER_NAMES["gemini/antigravity"]}) | {c.slot for c in agy}))
     index = {m[0]: i for i, m in enumerate(members)}
     seen_links = []
     for src, dst, directed in links:                  # só vínculos entre membros distintos e conhecidos, sem repetição
@@ -121,7 +129,7 @@ def build_view(channel: str, lead_id: Optional[str], members: List[tuple], worki
         if (a, b, bool(directed)) not in seen_links:
             seen_links.append((a, b, bool(directed)))
     return View(channel, tuple(out), banner, tuple(providers or ()), tuple(seen_links), tag, links_off and not banner,
-                usage)
+                usage, agy)
 
 
 def fixture_view(kind: str = "normal") -> View:
@@ -386,10 +394,16 @@ def render_mascot_view(view: View, mascots: List, geom, now: float):
     if geom.layout == "orbit":
         import echo_orbit
         img = echo_orbit.render(view, mascots, geom, now)
-        name = PROVIDER_NAMES["grok"]
-        if view.usage is not None and geom.footer and not view.banner and name in view.providers:
-            box, mode = em.provider_slots(len(view.providers), geom.footer)[view.providers.index(name)]
-            draw_usage_card(img, box, mode, name, view.usage)
+        if (view.usage is not None or view.agy) and geom.footer and not view.banner:
+            slots = em.provider_slots(len(view.providers), geom.footer)
+            name = PROVIDER_NAMES["grok"]
+            if view.usage is not None and name in view.providers:
+                box, mode = slots[view.providers.index(name)]
+                draw_usage_card(img, box, mode, name, view.usage)
+            for entry in view.agy:
+                if entry.slot in view.providers:
+                    box, mode = slots[view.providers.index(entry.slot)]
+                    draw_usage_card(img, box, mode, entry.title, entry.card)
         return img
     img, d = _canvas(view)
     if view.banner:   # faixa reservada (a geometria já a considera): os mascotes não mudam de lugar

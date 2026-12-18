@@ -26,6 +26,7 @@ from typing import Callable, Optional
 
 import echo_capture as ec
 import echo_demo as ed
+import echo_agy_usage as ea
 import echo_grok_usage as eg
 import echo_observer as eo
 import echo_stream as es
@@ -178,7 +179,7 @@ SOURCE_BANNERS = {
 class Service:
     def __init__(self, args, log: Log, stop: threading.Event, ombro, clock: Callable[[], float] = time.monotonic,
                  read: Optional[Callable] = None, roster: Optional[Callable] = None, usage=None):
-        self.usage = usage          # consulta da franquia Grok (ou None): só trabalha enquanto o Echo tem a tela
+        self.usage = usage          # consulta da franquia Grok e/ou Antigravity (ou None): só trabalha enquanto o Echo tem a tela
         self.args, self.log, self.stop, self.ombro, self.clock, self.read = args, log, stop, ombro, clock, read
         self.roster = roster or (lambda cid: eo._read_openbot(eo._roster_query(("id", cid))))
         self._last = None
@@ -318,6 +319,7 @@ def main(argv=None, err=None, ombro=None, clock=time.monotonic, read=None, roste
     p.add_argument("--fps", type=int, choices=(10, 15), default=15)
     p.add_argument("--interval", type=float, default=ed.DEFAULT_INTERVAL_S)
     p.add_argument("--grok-bin", help="caminho absoluto da CLI do Grok; sem ele o consumo do Grok fica desligado")
+    p.add_argument("--agy-bin", help="caminho absoluto da CLI do Antigravity (agy); sem ele o consumo do Antigravity fica desligado")
     p.add_argument("--metrics", action="store_true", help="métricas agregadas a cada 5 s no log")
     p.add_argument("--stderr", action="store_true", help="registra no stderr em vez do arquivo (diagnóstico em foreground)")
     args = p.parse_args(argv)
@@ -328,6 +330,8 @@ def main(argv=None, err=None, ombro=None, clock=time.monotonic, read=None, roste
         p.error("--interval deve ser finito e >= %s s" % ed.MIN_INTERVAL_S)
     if args.grok_bin is not None and not os.path.isabs(args.grok_bin):
         p.error("--grok-bin deve ser um caminho absoluto")
+    if args.agy_bin is not None and not os.path.isabs(args.agy_bin):
+        p.error("--agy-bin deve ser um caminho absoluto")
     import echo_mascots
     if not echo_mascots.available():
         print("recusado: falta o pacote mascotinhos==0.2.0 na venv.", file=err)
@@ -369,7 +373,9 @@ def _serve(args, sink, stop, ombro, clock, read, roster) -> int:
             sink.line("recusado: %s" % e)
             return 6
         sink.line("serviço iniciado")
-        usage = eg.GrokUsage(args.grok_bin, log=sink.line) if args.grok_bin else None
+        grok = eg.GrokUsage(args.grok_bin, log=sink.line) if args.grok_bin else None
+        agy = ea.AgyUsage(args.agy_bin, log=sink.line) if args.agy_bin else None
+        usage = ea.Usages(grok, agy) if agy else grok
         code = Service(args, sink, stop, ombro, clock, read, roster, usage).run()
         sink.line("serviço encerrado")
         return code

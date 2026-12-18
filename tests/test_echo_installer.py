@@ -116,6 +116,23 @@ class Installer(unittest.TestCase):
         self.assertIn("--grok-bin", r.stderr)
         self.assertEqual(self.plist.read_bytes(), before)
 
+    def test_agy_binary_is_absolute_in_the_plist_with_default_and_override(self):
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.home / "app" / "echo_agy_usage.py").is_file())
+        args = plistlib.loads(self.plist.read_bytes())["ProgramArguments"]
+        self.assertEqual(args[args.index("--agy-bin") + 1], str(self.t / "home" / ".local" / "bin" / "agy"))
+        self.assertEqual(args[args.index("--grok-bin") + 1], str(self.t / "home" / ".grok" / "bin" / "grok"))
+        r = self.install("--agy-bin", "/opt/agy dir/agy")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = plistlib.loads(self.plist.read_bytes())["ProgramArguments"]
+        self.assertEqual(args[args.index("--agy-bin") + 1], "/opt/agy dir/agy")
+        before = self.plist.read_bytes()
+        r = self.install("--agy-bin", "agy")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--agy-bin", r.stderr)
+        self.assertEqual(self.plist.read_bytes(), before)
+
     def test_scripts_never_use_sudo_or_unpinned_installs(self):
         for name in ("install.sh", "uninstall.sh"):
             code = [ln for ln in (ROOT / name).read_text().splitlines() if not ln.lstrip().startswith("#")]
