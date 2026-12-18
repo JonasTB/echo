@@ -47,6 +47,7 @@ class UsageSet:
     """O que o serviço entrega ao quadro quando o Antigravity está ligado. Comparável (reenvio só se mudar)."""
     grok: Optional[eg.Card]
     agy: Tuple[AgyCard, ...]
+    codex: Tuple[AgyCard, ...] = ()                 # CP 014-B: cartões do Codex (mesmo formato; vazio = desligado)
 
 
 def _percent(fraction) -> Optional[int]:
@@ -146,24 +147,31 @@ class AgyUsage(eg.GrokUsage):
                 self.log(self.LABEL + note)
 
 
-class Usages:
-    """Grok (opcional) + Antigravity (opcional), cada um com seu worker e seu estado. `card` devolve o que o quadro usa:
-    só o cartão do Grok quando o Antigravity está desligado (comportamento do CP 013), senão um UsageSet."""
+STAGGER_S = 5.0     # defasagem entre as primeiras consultas dos provedores (sem scheduler: só um atraso inicial)
 
-    def __init__(self, grok: Optional[eg.GrokUsage], agy: Optional[AgyUsage]):
-        self.grok, self.agy = grok, agy
+
+class Usages:
+    """Grok, Antigravity e Codex (todos opcionais), cada um com seu worker e seu estado. `card` devolve o que o quadro usa:
+    só o cartão do Grok quando nem o Antigravity nem o Codex estão ligados (comportamento do CP 013), senão um UsageSet.
+    As primeiras consultas saem defasadas em STAGGER_S, na ordem Grok, Antigravity, Codex; depois cada uma segue a 120 s."""
+
+    def __init__(self, grok: Optional[eg.GrokUsage], agy: Optional["AgyUsage"], codex=None):
+        self.grok, self.agy, self.codex = grok, agy, codex
+
+    def _workers(self):
+        return [w for w in (self.grok, self.agy, self.codex) if w]
 
     def start(self) -> None:
-        for w in (self.grok, self.agy):
-            if w:
-                w.start()
+        for i, w in enumerate(self._workers()):
+            w.delay = i * STAGGER_S
+            w.start()
 
     def stop(self) -> None:
-        for w in (self.grok, self.agy):
-            if w:
-                w.stop()
+        for w in self._workers():
+            w.stop()
 
     def card(self):
-        if self.agy is None:
+        if self.agy is None and self.codex is None:
             return self.grok.card() if self.grok else None
-        return UsageSet(self.grok.card() if self.grok else None, self.agy.card())
+        return UsageSet(self.grok.card() if self.grok else None, self.agy.card() if self.agy else (),
+                        self.codex.card() if self.codex else ())

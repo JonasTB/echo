@@ -111,15 +111,20 @@ def build_view(channel: str, lead_id: Optional[str], members: List[tuple], worki
     elif providers is None:
         providers = provider_labels(working.values())
     agy: Tuple[ea.AgyCard, ...] = ()
-    if isinstance(usage, ea.UsageSet):                # Grok e/ou Antigravity ligados
-        usage, agy = usage.grok, usage.agy
+    swap = set()                       # rótulos genéricos substituídos pelos cartões dedicados (um slot por entrada)
+    if isinstance(usage, ea.UsageSet):                # Grok, Antigravity e/ou Codex ligados
+        if usage.agy:
+            swap.add(PROVIDER_NAMES["gemini/antigravity"])
+        if usage.codex:
+            swap.add(PROVIDER_NAMES["codex"])
+        usage, agy = usage.grok, usage.agy + usage.codex
     if banner or working is None:
         usage, agy = None, ()
     else:
         if usage is not None:          # com a consulta ligada o cartão Grok existe mesmo sem agente Grok trabalhando
             providers = tuple(sorted(set(providers) | {PROVIDER_NAMES["grok"]}))
-        if agy:                        # o(s) cartão(ões) do Antigravity substitui(em) o rótulo genérico do provedor
-            providers = tuple(sorted((set(providers) - {PROVIDER_NAMES["gemini/antigravity"]}) | {c.slot for c in agy}))
+        if agy:                        # os cartões dedicados substituem o rótulo genérico do provedor
+            providers = tuple(sorted((set(providers) - swap) | {c.slot for c in agy}))
     index = {m[0]: i for i, m in enumerate(members)}
     seen_links = []
     for src, dst, directed in links:                  # só vínculos entre membros distintos e conhecidos, sem repetição

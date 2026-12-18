@@ -195,7 +195,9 @@ class GrokUsage:
 
     def __init__(self, path: str, log: Optional[Callable[[str], None]] = None, interval: float = INTERVAL_S,
                  timeout: float = TIMEOUT_S, min_gap: float = MIN_GAP_S,
-                 clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time,
+                 delay: float = 0.0):
+        self.delay = delay          # defasagem da primeira consulta a cada tomada da tela (evita partidas simultâneas)
         self.path, self.log, self.interval, self.timeout, self.min_gap = path, log, interval, timeout, min_gap
         self.clock, self.wall = clock, wall
         self._sample: Optional[Sample] = None
@@ -221,6 +223,8 @@ class GrokUsage:
             self._thread.join(timeout=self.timeout + TERM_WAIT_S + KILL_WAIT_S)
 
     def _run(self, stop: threading.Event) -> None:
+        if self.delay > 0 and stop.wait(self.delay):
+            return
         if self._last_start is not None:
             gap = self.min_gap - (self.clock() - self._last_start)
             if gap > 0 and stop.wait(gap):

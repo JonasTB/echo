@@ -1,6 +1,6 @@
 """Gate de desempenho do CP 012 (r2). SINTÉTICO: driver/USB e fonte simulados; mede o CÓDIGO do Echo, não o USB real.
 
-    VENV/bin/python -B tests/bench_runtime.py ativo   [--janelas 5] [--aquecimento 10] [--grok] [--agy]
+    VENV/bin/python -B tests/bench_runtime.py ativo   [--janelas 5] [--aquecimento 10] [--grok] [--agy] [--codex]
     VENV/bin/python -B tests/bench_runtime.py ocioso  [--segundos 300]
 
 ativo : laço de quadros real (es.run -> es.session) com seis agentes, dois animando o tempo todo, custo de envio 20 ms.
@@ -11,6 +11,9 @@ ocioso: tela AUSENTE (fictícia) por --segundos: CPU <= 1% de um núcleo, cresci
 --grok (CP 013): liga a consulta real de franquia sobre uma CLI FICTÍCIA (script local, sem rede), a cada 10 s, com o cartão
 no rodapé; a linha final traz quantas consultas rodaram e o estado do cartão.
 --agy (CP 014-A): o mesmo para o Antigravity (CLI fictícia, 2 cartões); `--grok --agy` liga os dois ao mesmo tempo.
+--intervalo S: segundos entre consultas de cada provedor (ensaio: 10, 12x o real; use 120 para o ritmo real).
+--codex (CP 014-B): o mesmo para o Codex (`app-server` fictício falando JSON-RPC por stdio, 2 cartões); `--grok --agy --codex`
+liga os três; as primeiras consultas saem defasadas em 5 s (Grok, Antigravity, Codex) e depois seguem a cada 10 s no ensaio.
 Não prova: custo real de enumerar o USB, latência de reconexão física, nem o desempenho do driver real.
 """
 import argparse
@@ -40,9 +43,10 @@ def rss_mib():
 
 
 @contextlib.contextmanager
-def grok_on(grok=True, agy=False):
+def grok_on(grok=True, agy=False, codex=False, INTERVAL=10):
     """Workers reais + CLIs fictícias, injetados na sessão do laço (o harness usa es.run, que não liga a consulta)."""
     import echo_agy_usage as ea
+    import echo_codex_usage as ecx
     import echo_grok_usage as eg
     with tempfile.TemporaryDirectory(prefix="echo-grok-bench-") as tmp:
         calls = Path(tmp) / "calls"
@@ -57,11 +61,29 @@ def grok_on(grok=True, agy=False):
             cli.write_text("#!/bin/sh\necho %s >> '%s'\nprintf '%%s' '%s'\n" % (name, calls, body))
             cli.chmod(0o755)
             paths[name] = str(cli)
-        g = eg.GrokUsage(paths["grok"], interval=10, min_gap=0) if grok else None
-        y = ea.AgyUsage(paths["agy"], interval=10, min_gap=0) if agy else None
-        usage = ea.Usages(g, y)
+        if codex:
+            fake = Path(tmp) / "codex-server.py"
+            fake.write_text(
+                "import json, sys\n"
+                "res = {'rateLimits': {'primary': {'usedPercent': 28, 'windowDurationMins': 300, 'resetsAt': 4070908800},\n"
+                "       'secondary': {'usedPercent': 60, 'windowDurationMins': 10080, 'resetsAt': 4070908800}}}\n"
+                "for line in sys.stdin:\n"
+                "    m = json.loads(line)\n"
+                "    if 'id' in m:\n"
+                "        if m['method'] == 'account/rateLimits/read':\n"
+                "            open(%r, 'a').write('codex\\n')\n"
+                "        sys.stdout.write(json.dumps({'id': m['id'], 'result': res if m['method'] != 'initialize' else {}}) + '\\n')\n"
+                "        sys.stdout.flush()\n" % str(calls))
+            cli = Path(tmp) / "codex"
+            cli.write_text("#!/bin/sh\nexec '%s' '%s' \"$@\"\n" % (sys.executable, fake))
+            cli.chmod(0o755)
+            paths["codex"] = str(cli)
+        g = eg.GrokUsage(paths["grok"], interval=INTERVAL, min_gap=0) if grok else None
+        y = ea.AgyUsage(paths["agy"], interval=INTERVAL, min_gap=0) if agy else None
+        x = ecx.CodexUsage(paths["codex"], interval=INTERVAL, min_gap=0) if codex else None
+        usage = ea.Usages(g, y, x)
         usage.calls = lambda: len(calls.read_text().split()) if calls.exists() else 0
-        usage.states = lambda: ([g.card().state] if g else []) + ([c.card.state for c in y.card()] if y else [])
+        usage.states = lambda: ([g.card().state] if g else []) + ([c.card.state for c in y.card()] if y else []) + ([c.card.state for c in x.card()] if x else [])
         with mock.patch.object(h.es, "session", functools.partial(h.es.session, usage=usage.card)):
             usage.start()
             try:
@@ -72,7 +94,7 @@ def grok_on(grok=True, agy=False):
 
 def active(a):
     windows, grok = [], None
-    with (grok_on(a.grok or not a.agy, a.agy) if a.grok or a.agy else contextlib.nullcontext()) as usage, h.Scene(bind=False, capture=False, cost=0.02) as scene:
+    with (grok_on(a.grok or not (a.agy or a.codex), a.agy, a.codex, a.intervalo) if a.grok or a.agy or a.codex else contextlib.nullcontext()) as usage, h.Scene(bind=False, capture=False, cost=0.02) as scene:
         time.sleep(a.aquecimento)
         m = scene.metrics
         for i in range(a.janelas):
@@ -91,7 +113,7 @@ def active(a):
         if usage:
             grok = {"consultas": usage.calls(), "cartoes": usage.states()}
     ok = all(w["ok"] for w in windows) and code_before is None
-    if a.grok or a.agy:
+    if a.grok or a.agy or a.codex:
         ok = ok and grok["consultas"] >= 2 and bool(grok["cartoes"]) and all(x == "ok" for x in grok["cartoes"])
     print(json.dumps({"modo": "ativo", "janelas": len(windows), "grok": grok, "veredito": "OK" if ok else "FALHOU"}))
     return 0 if ok else 1
@@ -155,6 +177,8 @@ def main():
     s.add_argument("--aquecimento", type=float, default=10)
     s.add_argument("--grok", action="store_true", help="com a consulta de franquia (CLI fictícia)")
     s.add_argument("--agy", action="store_true", help="com a consulta do Antigravity (CLI fictícia); sozinha, sem o Grok")
+    s.add_argument("--intervalo", type=float, default=10, help="segundos entre consultas de cada provedor (padrão do ensaio 10; real 120)")
+    s.add_argument("--codex", action="store_true", help="com a consulta do Codex (app-server fictício); sozinha, sem o Grok")
     s = sub.add_parser("ocioso")
     s.add_argument("--segundos", type=float, default=300)
     a = p.parse_args()

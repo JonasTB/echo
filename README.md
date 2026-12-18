@@ -335,3 +335,42 @@ infere escopo compartilhado). O percentual é do grupo mostrado, nunca da conta 
 
 **Limites conhecidos:** o contrato foi informado pelo Maestro; o desenvolvimento usou apenas respostas simuladas escritas à
 mão. Empate de percentual: menor id do bucket e, persistindo, menor nome de grupo.
+
+## CP 014-B: franquia do ChatGPT/Codex no rodapé
+
+Só no serviço, e só quando `--codex-bin` é informado. O `install.sh` sempre informa (o `codex` do `PATH`, se for caminho
+absoluto, senão `$HOME/.local/bin/codex`; ou `--codex-bin /caminho/absoluto`). Sem `--codex-bin` o comportamento é idêntico
+ao do CP 014-A. Grok e Antigravity não mudam e os três funcionam juntos ou separados.
+
+**Consulta:** `codex app-server --stdio` (o argv é exatamente esse), um processo de vida curta por consulta, JSON-RPC por linhas:
+`initialize` (com `clientInfo`), notificação `initialized` e `account/rateLimits/read`, somente leitura, com a autenticação já
+existente da CLI. Respostas casam por id; notificações e pedidos do servidor são ignorados; o stdin é fechado ao fim e só o filho
+próprio é encerrado/recolhido. Prazo total 5 s, saída limitada a 64 KiB (excedeu = cartão neutro), `stderr` descartado, nunca
+duas consultas ao mesmo tempo, ciclo de 120 s só enquanto o Echo tem a tela, piso de 10 s entre reconexões, estado independente.
+Nenhuma inferência, reset, renovação, contratação ou crédito; nada da resposta é gravado. Log: uma frase fixa por mudança
+(`consumo Codex: ...`); identificadores de conta e plano nunca são lidos para exibição nem registrados.
+
+**Leitura:** `result.rateLimits.{primary,secondary}` com `usedPercent` (0..100, número finito, não booleano),
+`windowDurationMins` (`300` = `5h`, `10080` = `semanal`; outras durações são ignoradas) e `resetsAt` (epoch Unix em segundos;
+ISO, texto ou fora de faixa só oculta a contagem e mantém o percentual). Restante = `floor(100 - usado)`, nunca arredondado a
+favor. No máximo **2 cartões** (`Codex 5h` e `Codex semanal`); uma janela, um cartão; repetida fica a de menor restante;
+`rateLimits` ausente, vazio ou inválido: um cartão neutro "Codex". Os cartões **substituem** o rótulo genérico "Codex" quando a
+consulta está ligada (nunca um cartão genérico a mais).
+
+| Situação | Cartão |
+| --- | --- |
+| amostra válida | um cartão por janela (5h, semanal) |
+| mais de 240 s sem sucesso, ou janela passou do reset | "desatualizado" |
+| CLI ausente, falha, resposta inválida/grande ou sem janela reconhecida | um cartão neutro "Codex" |
+
+**Desempenho:** as consultas dos provedores saem **defasadas em 5 s** (Grok, Antigravity, Codex) na primeira consulta de cada
+tomada de tela, pelo próprio worker (atributo `delay`), sem serviço nem agendador novos; depois cada um segue a 120 s. 15 FPS e
+aquisição de 1 s ficam como estão.
+
+**Contrato observado:** CLI `codex` 0.173.0; o `app-server` é **experimental** e o esquema foi gerado localmente
+(`codex app-server generate-json-schema`). Não atualize a CLI durante este checkpoint. A CLI é um script `node` e o launchd só
+dá `/usr/bin:/bin`: o filho recebe a pasta da própria CLI à frente do `PATH` (instalação usual com `node` ao lado). A conferência
+saneada do contrato real (só nomes e tipos) é `tests/check_codex_fields.py /caminho/absoluto/codex`.
+
+**Limites conhecidos:** com 11 entradas no rodapé (Grok, 2 Antigravity, 2 Codex e mais provedores) tudo cabe sem sobreposição,
+mas a legibilidade a ~3 palmos é um aceite técnico provisório; o refinamento visual fica para um checkpoint próprio.

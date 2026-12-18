@@ -682,6 +682,45 @@ class GrokLifecycle(Lifecycle):
         self.assertEqual(agy.events[0], ("start", 1))                 # só com a tela assumida
         self.assertEqual(agy.events[-1], ("stop", 0))
 
+    def test_codex_cards_follow_the_screen_replace_the_generic_label_and_keep_the_others(self):
+        import echo_agy_usage as ea
+        import echo_codex_usage as ec
+        grok, agy, codex = FakeUsage(self.usb), FakeUsage(self.usb), FakeUsage(self.usb)
+        grok.current = eg.Card("ok", 72, "semanal", "2d 4h")
+        agy.current = ea.cards_of((ea.Entry("Pro", eg.Sample(72, "5h", None, 1.0, 1.0)),), 1.0, 1.0)
+        two = ec.cards_of((ea.Entry("Codex", eg.Sample(72, "5h", None, 1.0, 1.0)), ea.Entry("Codex", eg.Sample(40, "semanal", None, 1.0, 1.0))),
+                          1.0, 1.0)
+        codex.current = two
+        self.launch(ea.Usages(grok, agy, codex))
+        self.assertTrue(wait_for(lambda: self.usb.frames >= 1))
+        time.sleep(0.6)
+        self.assertEqual(self.usb.frames, 1)                         # nada mudou: nenhum reenvio
+        view = self.rendered[-1]
+        self.assertEqual((view.usage, view.agy), (grok.current, agy.current + two))
+        self.assertIn("Codex 5h", view.providers)
+        self.assertNotIn("Codex", view.providers)
+        before = self.usb.frames
+        codex.current = ec.cards_of(None, 0, 0)
+        self.assertTrue(wait_for(lambda: self.usb.frames > before))
+        time.sleep(0.3)
+        self.assertEqual((self.usb.frames, self.rendered[-1].usage, self.rendered[-1].providers.count("Codex")), (before + 1, grok.current, 1))
+        self.stopped()
+        for u in (grok, agy, codex):
+            self.assertEqual([e for e, _ in u.events], ["start", "stop"])
+            self.assertEqual((u.events[0], u.events[-1]), (("start", 1), ("stop", 0)))
+
+    def test_codex_alone_hides_with_the_source_banner(self):
+        import echo_agy_usage as ea
+        import echo_codex_usage as ec
+        codex = FakeUsage(self.usb)
+        codex.current = ec.cards_of(None, 0, 0)
+        self.launch(ea.Usages(None, None, codex))
+        self.assertTrue(wait_for(lambda: self.usb.frames >= 1))
+        self.assertEqual(self.rendered[-1].providers, ("Codex",))
+        self.src.read_error = eo.SourceUnavailable("simulada")
+        self.assertTrue(wait_for(lambda: self.rendered and self.rendered[-1].banner))
+        self.assertEqual((self.rendered[-1].agy, self.rendered[-1].providers), ((), ()))
+
     def test_antigravity_alone_hides_with_the_source_banner(self):
         import echo_agy_usage as ea
         agy = FakeUsage(self.usb)
@@ -749,6 +788,15 @@ class GrokLifecycle(Lifecycle):
             with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
                 rt.main(base + ["--agy-bin", "agy"], err=io.StringIO(), ombro=self.usb.ombro, install_signals=False)
         self.assertEqual((seen[2].agy.path, seen[2].grok), ("/nao/existe/agy", None))
+        with mock.patch.object(rt, "Service", Spy):
+            self.assertEqual(rt.main(base + ["--codex-bin", "/nao/existe/codex"], err=io.StringIO(), ombro=self.usb.ombro,
+                                     install_signals=False), 0)
+            with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                rt.main(base + ["--codex-bin", "codex"], err=io.StringIO(), ombro=self.usb.ombro, install_signals=False)
+            self.assertEqual(rt.main(base + ["--grok-bin", "/g", "--agy-bin", "/a", "--codex-bin", "/c"], err=io.StringIO(),
+                                     ombro=self.usb.ombro, install_signals=False), 0)
+        self.assertEqual((seen[3].codex.path, seen[3].grok, seen[3].agy), ("/nao/existe/codex", None, None))
+        self.assertEqual((seen[4].grok.path, seen[4].agy.path, seen[4].codex.path), ("/g", "/a", "/c"))
 
 
 for _name in [n for n in vars(Lifecycle) if n.startswith("test_")]:

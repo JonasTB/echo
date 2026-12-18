@@ -133,6 +133,32 @@ class Installer(unittest.TestCase):
         self.assertIn("--agy-bin", r.stderr)
         self.assertEqual(self.plist.read_bytes(), before)
 
+    def test_codex_binary_is_absolute_in_the_plist_with_default_path_lookup_and_override(self):
+        env = dict(self.env, PATH="/usr/bin:/bin")                      # sem `codex` no PATH: padrão fixo na casa do usuário
+        r = self.install(env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.home / "app" / "echo_codex_usage.py").is_file())
+        args = plistlib.loads(self.plist.read_bytes())["ProgramArguments"]
+        self.assertEqual(args[args.index("--codex-bin") + 1], str(self.t / "home" / ".local" / "bin" / "codex"))
+        self.assertEqual(args[args.index("--agy-bin") + 1], str(self.t / "home" / ".local" / "bin" / "agy"))
+        bindir = self.t / "bin dir"
+        bindir.mkdir()
+        (bindir / "codex").write_text("#!/bin/sh\n")
+        (bindir / "codex").chmod(0o755)
+        r = self.install(env=dict(self.env, PATH=str(bindir) + ":/usr/bin:/bin"))      # `codex` absoluto achado no PATH
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = plistlib.loads(self.plist.read_bytes())["ProgramArguments"]
+        self.assertEqual(args[args.index("--codex-bin") + 1], str(bindir / "codex"))
+        r = self.install("--codex-bin", "/opt/codex dir/codex", env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = plistlib.loads(self.plist.read_bytes())["ProgramArguments"]
+        self.assertEqual(args[args.index("--codex-bin") + 1], "/opt/codex dir/codex")
+        before = self.plist.read_bytes()
+        r = self.install("--codex-bin", "codex", env=env)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--codex-bin", r.stderr)
+        self.assertEqual(self.plist.read_bytes(), before)
+
     def test_scripts_never_use_sudo_or_unpinned_installs(self):
         for name in ("install.sh", "uninstall.sh"):
             code = [ln for ln in (ROOT / name).read_text().splitlines() if not ln.lstrip().startswith("#")]
