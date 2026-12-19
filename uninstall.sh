@@ -1,6 +1,6 @@
 #!/bin/bash
 # Echo CP 012: remove o serviço do usuário. Desativa o job ANTES de apagar; remove só artefatos do próprio Echo; pode rodar duas vezes.
-# Variáveis só para ensaio isolado: ECHO_HOME, ECHO_LAUNCH_AGENTS, ECHO_LAUNCHCTL, ECHO_GUI_UID.
+# Variáveis só para ensaio isolado: ECHO_HOME, ECHO_LAUNCH_AGENTS, ECHO_LAUNCHCTL, ECHO_GUI_UID, ECHO_ACTIVATION_TIMEOUT_S/POLL_S.
 set -euo pipefail
 LABEL="local.echo.runtime"
 die() { echo "uninstall: $*" >&2; exit 1; }
@@ -14,7 +14,15 @@ DOMAIN="gui/${ECHO_GUI_UID:-$(id -u)}"
 PLIST="$AGENTS/$LABEL.plist"
 
 "$LAUNCHCTL" bootout "$DOMAIN/$LABEL" >/dev/null 2>&1 || true
-if "$LAUNCHCTL" print "$DOMAIN/$LABEL" >/dev/null 2>&1; then die "o job ainda está ativo; nada foi removido"; fi
+# bootout é assíncrono: espera (limitada, como no install.sh) o job sair antes de tocar em qualquer arquivo.
+TMO="${ECHO_ACTIVATION_TIMEOUT_S:-30}"; POLL="${ECHO_ACTIVATION_POLL_S:-0.5}"
+case "$TMO" in ''|*[!0-9]*) TMO=30 ;; esac
+TRIES="$(awk -v t="$TMO" -v p="$POLL" 'BEGIN{n=(p>0)?int(t/p):1; print (n<1)?1:n}')"
+i=0
+while "$LAUNCHCTL" print "$DOMAIN/$LABEL" >/dev/null 2>&1; do
+  i=$((i+1)); [ "$i" -le "$TRIES" ] || die "o job ainda está ativo; nada foi removido"
+  sleep "$POLL"
+done
 
 if [ -e "$PLIST" ] || [ -L "$PLIST" ]; then
   if [ ! -L "$PLIST" ] && grep -q "<string>$LABEL</string>" "$PLIST"; then rm -f "$PLIST"

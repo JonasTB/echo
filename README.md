@@ -281,7 +281,7 @@ periódica do USB, reconexão física, `launchd` real (KeepAlive/ThrottleInterva
 
 ## Atualização do serviço (transição limitada)
 
-`install.sh` descarrega o job anterior e espera (até 30 s) ele sair do launchd **antes** de alterar qualquer arquivo; se não sair, aborta sem mudar nada e orienta `echoctl restart`. A ativação nova e a reativação do rollback repetem `bootstrap` dentro do mesmo prazo, e os erros do launchctl são mostrados resumidos e sem caminhos. Se a versão anterior não reativar, a mensagem indica `echoctl start`.
+`install.sh` descarrega o job anterior e espera (até 30 s) ele sair do launchd **antes** de alterar qualquer arquivo; se não sair, aborta sem mudar nada e orienta `echoctl restart`. A ativação nova e a reativação do rollback repetem `bootstrap` dentro do mesmo prazo, e os erros do launchctl são mostrados resumidos e sem caminhos. Carregado não basta: o processo precisa estar em execução e manter o mesmo pid por 5 s (lido de `launchctl print`, saída que a Apple não garante entre versões do macOS; se o formato mudar, a atualização é recusada e a versão anterior volta). Erro de comando, Ctrl-C ou SIGTERM no meio da troca também restauram a versão anterior. `kill -9` e queda de energia não são tratados na hora; a execução seguinte recupera a cópia anterior se a atual estiver faltando. Se a versão anterior não reativar, a mensagem indica `echoctl start`.\n\n`echoctl start|restart` segue a mesma regra: repete `bootstrap` por até 30 s, não o repete sobre um job já registrado e só informa "Echo ativo" com o mesmo processo de pé por 5 s. `echoctl stop|restart` e `uninstall.sh` esperam (até 30 s) o job sair do launchd; se não sair, falham, e o desinstalador não remove nada.
 
 ## CP 013: franquia do Grok no rodapé
 

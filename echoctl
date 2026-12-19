@@ -6,6 +6,7 @@ Serviço (LaunchAgent do usuário): status, start, stop, restart, logs. Saída: 
 import argparse
 import json
 import os
+import re
 import socket
 import stat
 import subprocess
@@ -48,7 +49,16 @@ def _run_launchctl(argv):
     return done.returncode, done.stdout + done.stderr
 
 
-def service(cmd, out, err, runner=_run_launchctl, lines=50, sleep=time.sleep, wait_s=10.0) -> int:
+def _seconds(name, default):
+    """Tempos da transição (mesmas variáveis do install.sh, só para ensaio)."""
+    try:
+        value = float(os.environ.get(name) or default)
+    except ValueError:
+        return default
+    return value if 0 <= value <= 3600 else default
+
+
+def service(cmd, out, err, runner=_run_launchctl, lines=50, sleep=time.sleep, wait_s=None) -> int:
     """Controle do serviço sem sudo e sem tocar no feedback visual: stop é bootout (a captura volta com o serviço)."""
     home = ec.echo_home()
     agents = Path(os.environ.get("ECHO_LAUNCH_AGENTS") or Path.home() / "Library" / "LaunchAgents")
@@ -68,6 +78,14 @@ def service(cmd, out, err, runner=_run_launchctl, lines=50, sleep=time.sleep, wa
         print("\n".join(tail[-max(1, min(lines, LOG_TAIL_MAX_LINES)):]), file=out)
         return 0
     loaded = lambda: runner(["print", target])[0] == 0  # noqa: E731
+    limit = _seconds("ECHO_ACTIVATION_TIMEOUT_S", 30.0) if wait_s is None else wait_s
+    poll = _seconds("ECHO_ACTIVATION_POLL_S", 0.5)
+    settle = _seconds("ECHO_ACTIVATION_SETTLE_S", 5.0)
+
+    def running_pid():
+        rc, text = runner(["print", target])
+        pid = re.search(r"^\s*pid = (\d+)$", text, re.M)
+        return pid.group(1) if rc == 0 and pid and re.search(r"^\s*state = running$", text, re.M) else None
     if not plist.is_file() or plist.is_symlink():
         print("echoctl: Echo não instalado.", file=err)
         return 4
@@ -82,9 +100,9 @@ def service(cmd, out, err, runner=_run_launchctl, lines=50, sleep=time.sleep, wa
     if cmd in ("stop", "restart"):
         if loaded():
             rc, _ = runner(["bootout", target])
-            deadline = time.monotonic() + wait_s
-            while loaded() and time.monotonic() < deadline:
-                sleep(0.2)
+            deadline = time.monotonic() + limit
+            while loaded() and time.monotonic() < deadline:    # bootout é assíncrono
+                sleep(poll)
             if loaded():
                 print("echoctl: o serviço não parou (código %s)." % rc, file=err)
                 return 1
@@ -92,13 +110,33 @@ def service(cmd, out, err, runner=_run_launchctl, lines=50, sleep=time.sleep, wa
             print("Echo parado (a captura volta ao iniciar).", file=out)
             return 0
     if cmd in ("start", "restart"):
-        if not loaded():
-            rc, _ = runner(["bootstrap", domain, str(plist)])
-            if rc != 0 or not loaded():
-                print("echoctl: não foi possível iniciar o serviço.", file=err)
+        # Job já registrado nunca recebe outro bootstrap; bootstrap aceito também não é repetido.
+        deadline = time.monotonic() + limit
+        accepted, rc = False, 0
+        while not loaded():
+            if not accepted:
+                rc, _ = runner(["bootstrap", domain, str(plist)])
+                accepted = rc == 0
+                if loaded():
+                    break
+            if time.monotonic() >= deadline:
+                print("echoctl: não foi possível iniciar o serviço (código %s)." % rc, file=err)
                 return 1
-        print("Echo ativo.", file=out)
-        return 0
+            sleep(poll)
+        # "Carregado" não é "funcionando": o mesmo processo precisa continuar de pé por `settle` segundos.
+        deadline = time.monotonic() + limit
+        while True:
+            pid = running_pid()
+            if pid:
+                sleep(settle)
+                if running_pid() == pid:
+                    print("Echo ativo.", file=out)
+                    return 0
+            if time.monotonic() >= deadline:
+                hint = "veja `echoctl logs`" if cmd == "restart" else "veja `echoctl logs` e tente `echoctl restart`"
+                print("echoctl: o serviço está carregado, mas o processo não ficou em execução; %s." % hint, file=err)
+                return 1
+            sleep(poll)
     return 1
 
 

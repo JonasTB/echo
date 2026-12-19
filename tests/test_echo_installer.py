@@ -21,8 +21,14 @@ S="$FAKE_STATE"; echo "$*" >> "$S/calls"
 dec() { n=$(cat "$1"); n=$((n-1)); if [ "$n" -le 0 ]; then rm -f "$1"; return 1; fi; echo "$n" > "$1"; return 0; }
 case "$1" in
   print) if [ -e "$S/unloading" ]; then dec "$S/unloading" || rm -f "$S/loaded"; fi
-         [ -e "$S/loaded" ] && exit 0 || exit 113 ;;
-  bootstrap) [ -e "$S/unloading" ] && { echo "Bootstrap failed: 5: Input/output error $3" >&2; exit 5; }
+         [ -e "$S/loaded" ] || exit 113
+         # "crash" guarda um trecho do plist cujo processo não se sustenta; "flap" troca o pid a cada consulta
+         if [ -e "$S/crash" ] && grep -q -- "$(cat "$S/crash")" "$S/loaded"; then echo "	state = spawn scheduled"; exit 0; fi
+         if [ -e "$S/crash_n" ] && dec "$S/crash_n"; then echo "	state = spawn scheduled"; exit 0; fi
+         pid=100; if [ -e "$S/flap" ] && grep -q -- "$(cat "$S/flap")" "$S/loaded"; then echo x >> "$S/pids"; pid=$((100 + $(wc -l < "$S/pids"))); fi
+         printf '\tstate = running\n\tpid = %s\n' "$pid"; exit 0 ;;
+  bootstrap) if [ -e "$S/kill_on_bootstrap" ]; then rm "$S/kill_on_bootstrap"; kill -TERM "$(cat "$S/installer_pid")"; exit 5; fi
+             [ -e "$S/unloading" ] && { echo "Bootstrap failed: 5: Input/output error $3" >&2; exit 5; }
              if [ -e "$S/fail_bootstrap_n" ]; then dec "$S/fail_bootstrap_n"; echo "Bootstrap failed: 5: Input/output error $3" >&2; exit 5; fi
              if [ -e "$S/fail_bootstrap" ]; then [ -e "$S/fail_once" ] && rm -f "$S/fail_bootstrap" "$S/fail_once"; echo "Bootstrap failed: 5: Input/output error $3" >&2; exit 5; fi
              [ -e "$S/loaded" ] && exit 5; cp "$3" "$S/loaded"; exit 0 ;;
@@ -55,7 +61,8 @@ class Installer(unittest.TestCase):
         self.env = {"PATH": os.environ["PATH"], "HOME": str(self.t / "home"), "ECHO_HOME": str(self.home),
                     "ECHO_LAUNCH_AGENTS": str(self.agents), "ECHO_LAUNCHCTL": str(self.fake), "FAKE_STATE": str(self.state),
                     "ECHO_GUI_UID": "501", "TMPDIR": str(self.t),
-                    "ECHO_ACTIVATION_TIMEOUT_S": "1", "ECHO_ACTIVATION_POLL_S": "0.05"}
+                    "ECHO_ACTIVATION_TIMEOUT_S": "1", "ECHO_ACTIVATION_POLL_S": "0.05",
+                    "ECHO_ACTIVATION_SETTLE_S": "0.1"}
         self.plist = self.agents / "local.echo.runtime.plist"
 
     def sh(self, script, *args, env=None):
@@ -311,6 +318,123 @@ class Installer(unittest.TestCase):
         self.assertTrue(self.loaded(), r.stderr)
         self.assertNotIn("echoctl start", r.stderr)
 
+    # ------------------------------------------------------------ CP 016: caminhos, transição e restauração
+    def python_link(self, *parts):
+        link = self.t.joinpath(*parts)
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.write_text('#!/bin/bash\nexec "%s" "$@"\n' % sys.executable)
+        link.chmod(0o755)
+        return link
+
+    @unittest.skipUnless(sys.version_info >= (3, 11), "precisa de um Python >= 3.11 para o ensaio")
+    def test_python_selection_with_and_without_spaces(self):
+        for parts in (("py dir com  espacos", "python3"), ("pydir", "python3")):
+            link = str(self.python_link(*parts))
+            for env, extra in ((self.offline(ECHO_PYTHON_CANDIDATES=link), ()), (self.offline(), ("--python", link)),
+                               (self.offline(PATH=str(Path(link).parent) + ":/usr/bin:/bin"), ())):
+                if not extra and "ECHO_PYTHON_CANDIDATES" not in env and any(os.access(p, os.X_OK) for p in (
+                        "/opt/homebrew/bin/python3", "/usr/local/bin/python3",
+                        "/Library/Frameworks/Python.framework/Versions/Current/bin/python3")):
+                    continue                                                        # um Python do sistema vem antes do PATH
+                r = self.install_pip(*extra, env=env)
+                self.assertIn("usando Python %s\n" % link, r.stdout, r.stderr)
+                self.assert_untouched()
+
+    def test_install_and_update_from_paths_without_spaces(self):
+        base = self.t / "plain"
+        src = base / "src"
+        shutil.copytree(ROOT, src, ignore=shutil.ignore_patterns("__pycache__", ".*"))
+        self.home, self.agents = base / "Echo", base / "LaunchAgents"
+        self.plist = self.agents / "local.echo.runtime.plist"
+        self.env.update(ECHO_HOME=str(self.home), ECHO_LAUNCH_AGENTS=str(self.agents))
+        for source in (src, src):
+            r = subprocess.run(["/bin/bash", str(source / "install.sh"), "--channel-id", "canal-x", "--ombro-src", str(self.ombro),
+                                "--python", "/usr/bin/python3", "--no-pip"], env=self.env, capture_output=True, text=True, timeout=180)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.loaded())
+        self.assertEqual(self.residue(), [])
+
+    def test_install_from_checkout_with_spaces(self):
+        src = self.t / "meu checkout  do Echo"
+        shutil.copytree(ROOT, src, ignore=shutil.ignore_patterns("__pycache__", ".*"))
+        r = subprocess.run(["/bin/bash", str(src / "install.sh"), "--channel-id", "canal-x", "--ombro-src", str(self.ombro),
+                            "--python", "/usr/bin/python3", "--no-pip"], env=self.env, capture_output=True, text=True, timeout=180)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.loaded())
+
+    def installed_v1(self):
+        self.assertEqual(self.install().returncode, 0)
+        (self.home / "app" / "marca").write_text("v1")
+        (self.home / "venv" / "marca").write_text("v1")
+        (self.home / "visual-feedback").mkdir()
+        (self.home / "visual-feedback" / "marca").write_text("config")
+        (self.state / "calls").unlink()
+        return self.plist.read_bytes()
+
+    def assert_v1_active(self, plist):
+        self.assertTrue(self.loaded())
+        self.assertEqual((self.state / "loaded").read_bytes(), plist)                  # o job ativo é o anterior
+        self.assertEqual(self.plist.read_bytes(), plist)
+        for part in ("app", "venv"):
+            self.assertEqual((self.home / part / "marca").read_text(), "v1")
+        self.assertEqual((self.home / "visual-feedback" / "marca").read_text(), "config")
+        self.assertEqual(self.residue(), [])
+        self.assertEqual([p.name for p in self.agents.iterdir()], [self.plist.name])
+
+    def test_update_that_loads_but_does_not_run_is_rolled_back(self):
+        before = self.installed_v1()
+        (self.state / "crash").write_text("--flip")
+        r = self.install("--flip")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("não ficou em execução", r.stderr)
+        self.assertNotIn("echoctl start", r.stderr)
+        self.assert_v1_active(before)
+
+    def test_update_that_keeps_restarting_is_rolled_back(self):
+        before = self.installed_v1()
+        (self.state / "flap").write_text("--flip")
+        r = self.install("--flip")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("não permaneceu em execução", r.stderr)
+        self.assert_v1_active(before)
+
+    def test_command_error_in_the_middle_of_the_swap_restores_and_reactivates(self):
+        before = self.installed_v1()
+        self.agents.chmod(0o500)                                                       # a troca do plist falha (set -e)
+        self.addCleanup(self.agents.chmod, 0o700)
+        r = self.install("--flip")
+        self.assertNotEqual(r.returncode, 0)
+        self.assert_v1_active(before)
+
+    def test_signal_during_activation_restores_and_reactivates(self):
+        before = self.installed_v1()
+        (self.state / "kill_on_bootstrap").touch()
+        proc = subprocess.Popen(["/bin/bash", str(ROOT / "install.sh"), "--channel-id", "canal-x", "--ombro-src", str(self.ombro),
+                                 "--python", "/usr/bin/python3", "--no-pip", "--flip"], env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        (self.state / "installer_pid").write_text(str(proc.pid))
+        _, err = proc.communicate(timeout=180)
+        self.assertEqual(proc.returncode, 143, err)
+        self.assert_v1_active(before)
+
+    def test_leftover_previous_copy_from_a_killed_run_is_not_deleted(self):
+        before = self.installed_v1()
+        (self.home / "app").rename(self.home / "app.prev")
+        (self.home / "venv").rename(self.home / "venv.prev")
+        (self.state / "crash").write_text("--flip")
+        r = self.install("--flip")
+        self.assertEqual(r.returncode, 1)
+        self.assert_v1_active(before)
+
+    def test_update_preserves_the_four_provider_arguments_without_duplicate_job(self):
+        self.installed_v1()
+        self.assertEqual(self.install().returncode, 0)
+        args = plistlib.loads(self.plist.read_bytes())["ProgramArguments"]
+        for flag in ("--grok-bin", "--agy-bin", "--codex-bin", "--opencode-go", "--capture"):
+            self.assertEqual(args.count(flag), 1, flag)
+        self.assertEqual([c.split()[0] for c in self.calls() if not c.startswith("print")], ["bootout", "bootstrap"])
+        self.assertEqual((self.home / "visual-feedback" / "marca").read_text(), "config")
+
     def test_tampered_or_missing_driver_is_refused_before_any_change(self):
         (self.ombro / "tur_usb.py").write_bytes(b"# adulterado\n")
         r = self.install()
@@ -414,6 +538,94 @@ class Installer(unittest.TestCase):
         self.assertEqual((r.returncode, "não foi possível" in r.stderr), (1, True))
         self.assertFalse(self.loaded())
 
+    # ------------------------------------------------------------ CP 016: echoctl e uninstall.sh
+    def verbs(self):
+        return [c.split()[0] for c in self.calls() if not c.startswith("print")]
+
+    def stopped(self):
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual(self.echoctl("stop").returncode, 0)
+        (self.state / "calls").unlink()
+
+    def test_echoctl_start_retries_transient_bootstrap_failures(self):
+        self.stopped()
+        (self.state / "fail_bootstrap_n").write_text("4")
+        r = self.echoctl("start")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.loaded())
+        self.assertEqual(self.verbs(), ["bootstrap"] * 5)                               # 4 recusas e 1 aceite
+
+    def test_echoctl_start_gives_up_on_permanent_bootstrap_failure_within_the_bound(self):
+        self.stopped()
+        (self.state / "fail_bootstrap").touch()
+        r = self.echoctl("start")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("código 5", r.stderr)
+        self.assertNotIn("Echo ativo", r.stdout)
+        self.assertGreater(len(self.verbs()), 1)
+        self.assertFalse(self.loaded())
+
+    def test_echoctl_start_waits_for_a_process_that_recovers(self):
+        self.stopped()
+        (self.state / "crash_n").write_text("5")
+        r = self.echoctl("start")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.verbs(), ["bootstrap"])
+
+    def test_echoctl_reports_a_process_that_never_stays_up_without_duplicating_the_job(self):
+        for flag in ("crash", "flap"):
+            with self.subTest(flag):
+                self.stopped()
+                (self.state / flag).write_text("echo_runtime")
+                for _ in range(2):                                                     # 2ª vez: job já registrado
+                    r = self.echoctl("start")
+                    self.assertEqual(r.returncode, 1)
+                    self.assertIn("não ficou em execução", r.stderr)
+                    self.assertNotIn("Echo ativo", r.stdout)
+                self.assertEqual(self.verbs(), ["bootstrap"])
+                (self.state / flag).unlink()
+
+    def test_echoctl_start_on_a_running_job_does_not_bootstrap_again(self):
+        self.assertEqual(self.install().returncode, 0)
+        (self.state / "calls").unlink()
+        self.assertEqual(self.echoctl("start").returncode, 0)
+        self.assertEqual(self.verbs(), [])
+
+    def test_echoctl_restart_awaits_a_delayed_unload(self):
+        self.assertEqual(self.install().returncode, 0)
+        (self.state / "calls").unlink()
+        (self.state / "unload_polls").write_text("6")
+        r = self.echoctl("restart")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.loaded())
+        self.assertEqual(self.verbs(), ["bootout", "bootstrap"])
+
+    def test_echoctl_stop_and_restart_report_an_unload_timeout(self):
+        self.assertEqual(self.install().returncode, 0)
+        (self.state / "unload_polls").write_text("1000")
+        for cmd in ("stop", "restart"):
+            (self.state / "calls").unlink()
+            r = self.echoctl(cmd)
+            self.assertEqual(r.returncode, 1, cmd)
+            self.assertIn("não parou", r.stderr)
+            self.assertEqual(self.verbs(), ["bootout"])                                # nunca bootstrap sobre job presente
+
+    def test_uninstall_awaits_a_delayed_unload_before_removing(self):
+        self.assertEqual(self.install().returncode, 0)
+        (self.state / "unload_polls").write_text("6")
+        r = self.sh("uninstall.sh")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.loaded() or self.plist.exists() or (self.home / "app").exists())
+
+    def test_uninstall_unload_timeout_removes_nothing(self):
+        self.assertEqual(self.install().returncode, 0)
+        before = (self.tree(self.home), self.plist.read_bytes())
+        (self.state / "unload_polls").write_text("1000")
+        r = self.sh("uninstall.sh")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("nada foi removido", r.stderr)
+        self.assertEqual((self.tree(self.home), self.plist.read_bytes()), before)
+
     # ------------------------------------------------------------ escolha do Python (regressão do CP 012 r2b)
     def old_python(self, name="python-antigo"):
         fake = self.t / name
@@ -434,7 +646,7 @@ class Installer(unittest.TestCase):
 
     @unittest.skipUnless(sys.version_info >= (3, 11), "precisa de um Python >= 3.11 para o ensaio")
     def test_default_selection_skips_old_pythons_and_picks_a_compatible_one(self):
-        env = self.offline(ECHO_PYTHON_CANDIDATES="%s /usr/bin/python3 %s" % (self.old_python(), sys.executable))
+        env = self.offline(ECHO_PYTHON_CANDIDATES="%s\n/usr/bin/python3\n%s" % (self.old_python(), sys.executable))
         r = self.install_pip(env=env)
         self.assertIn("usando Python %s" % sys.executable, r.stdout)
         self.assertEqual(r.returncode, 1)                                            # parou no pip offline, depois da escolha
@@ -449,7 +661,7 @@ class Installer(unittest.TestCase):
         self.assertNotIn("nenhum Python", r.stderr)
 
     def test_no_compatible_python_fails_early_with_actionable_message(self):
-        env = self.offline(ECHO_PYTHON_CANDIDATES="%s /usr/bin/python3" % self.old_python())
+        env = self.offline(ECHO_PYTHON_CANDIDATES="%s\n/usr/bin/python3" % self.old_python())
         r = self.install_pip(env=env)
         self.assertEqual(r.returncode, 1)
         for hint in ("nenhum Python >= 3.11", "Pillow 13.0.0", "brew install python", "--python", "Nada foi alterado"):

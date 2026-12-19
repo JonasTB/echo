@@ -46,8 +46,14 @@ if [ -n "$PYBIN" ]; then
   [ -x "$PYBIN" ] || die "python não executável: $PYBIN"
   py_ok "$PYBIN" || die "$PYBIN é $("$PYBIN" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo desconhecido); as dependências pinadas exigem Python >= 3.$MIN_MINOR. Use --python com um mais novo."
 else
-  CANDIDATES="${ECHO_PYTHON_CANDIDATES:-/opt/homebrew/bin/python3 /usr/local/bin/python3 /Library/Frameworks/Python.framework/Versions/Current/bin/python3 $(command -v python3 || true) /usr/bin/python3}"
-  for c in $CANDIDATES; do
+  # Um caminho por item (lista, nunca divisão por espaços). ECHO_PYTHON_CANDIDATES (só ensaio): um por linha.
+  CANDIDATES=()
+  if [ -n "${ECHO_PYTHON_CANDIDATES:-}" ]; then
+    while IFS= read -r c; do CANDIDATES+=("$c"); done <<< "$ECHO_PYTHON_CANDIDATES"
+  else
+    CANDIDATES=(/opt/homebrew/bin/python3 /usr/local/bin/python3 /Library/Frameworks/Python.framework/Versions/Current/bin/python3 "$(command -v python3 || true)" /usr/bin/python3)
+  fi
+  for c in "${CANDIDATES[@]}"; do
     if py_ok "$c"; then PYBIN="$c"; break; fi
   done
   [ -n "$PYBIN" ] || die "nenhum Python >= 3.$MIN_MINOR encontrado (o /usr/bin/python3 da Apple é 3.9 e não serve: Pillow 13.0.0 pinado exige 3.11). Instale um (ex.: brew install python) ou passe --python /caminho/python3. Nada foi alterado."
@@ -114,8 +120,9 @@ PY
 /usr/bin/plutil -lint "$PLIST_NEW" >/dev/null || die "plist gerado é inválido; nada foi alterado"
 
 # 2) ATIVAR com transição limitada (tempo máximo) e rollback.
-# Tempos ajustáveis só para ensaio: ECHO_ACTIVATION_TIMEOUT_S (padrão 30), ECHO_ACTIVATION_POLL_S (padrão 0.5).
-TMO="${ECHO_ACTIVATION_TIMEOUT_S:-30}"; POLL="${ECHO_ACTIVATION_POLL_S:-0.5}"
+# Tempos ajustáveis só para ensaio: ECHO_ACTIVATION_TIMEOUT_S (padrão 30), ECHO_ACTIVATION_POLL_S (padrão 0.5),
+# ECHO_ACTIVATION_SETTLE_S (padrão 5: tempo que o processo novo precisa continuar de pé, abaixo do ThrottleInterval 10).
+TMO="${ECHO_ACTIVATION_TIMEOUT_S:-30}"; POLL="${ECHO_ACTIVATION_POLL_S:-0.5}"; SETTLE="${ECHO_ACTIVATION_SETTLE_S:-5}"
 case "$TMO" in ''|*[!0-9]*) TMO=30 ;; esac
 TRIES="$(awk -v t="$TMO" -v p="$POLL" 'BEGIN{n=(p>0)?int(t/p):1; print (n<1)?1:n}')"
 loaded() { "$LAUNCHCTL" print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
@@ -124,53 +131,93 @@ nap() { sleep "$POLL"; }
 clean() { printf '%s' "$1" | tr '\n\r' '  ' | sed -e "s#$HOME_DIR#<echo>#g; s#$HOME#~#g" | cut -c1-160; }
 # Espera o job descarregar (bootout é assíncrono). 0 = descarregado; 1 = ainda carregado ao fim do prazo.
 wait_unloaded() { local i=0; while loaded; do i=$((i+1)); [ "$i" -gt "$TRIES" ] && return 1; nap; done; return 0; }
-# bootstrap com novas tentativas limitadas; deixa o último erro em BS_ERR.
+# bootstrap com novas tentativas limitadas; deixa o último erro em BS_ERR. Aceito uma vez, não é repetido.
 BS_ERR=""
 bootstrap_retry() {
-  local i=0 out
+  local i=0 out accepted=0
   while :; do
-    if out="$("$LAUNCHCTL" bootstrap "$DOMAIN" "$PLIST" 2>&1)" && loaded; then return 0; fi
-    BS_ERR="$(clean "$out")"
+    if [ "$accepted" = 0 ]; then
+      if out="$("$LAUNCHCTL" bootstrap "$DOMAIN" "$PLIST" 2>&1)"; then accepted=1; BS_ERR=""; else BS_ERR="$(clean "$out")"; fi
+    fi
+    if [ "$accepted" = 1 ] && loaded; then return 0; fi
     i=$((i+1)); [ "$i" -gt "$TRIES" ] && return 1
     nap
   done
 }
+# "Carregado" não é "funcionando": exige processo em execução e o MESMO pid depois de SETTLE segundos.
+running_pid() {
+  "$LAUNCHCTL" print "$DOMAIN/$LABEL" 2>/dev/null \
+    | awk '/^[[:space:]]*state = running$/ {r=1} /^[[:space:]]*pid = [0-9]+$/ {if (p=="") p=$3} END {if (r && p!="") print p}' || true
+}
+confirm_running() {
+  local i=0 pid
+  while :; do
+    pid="$(running_pid)"; [ -n "$pid" ] && break
+    i=$((i+1)); [ "$i" -gt "$TRIES" ] && { BS_ERR="o processo do serviço não ficou em execução"; return 1; }
+    nap
+  done
+  sleep "$SETTLE"
+  [ "$(running_pid)" = "$pid" ] || { BS_ERR="o processo do serviço não permaneceu em execução"; return 1; }
+}
+
+# Sobra de uma execução morta no meio da troca: a cópia anterior volta ao lugar antes de qualquer limpeza.
+if [ ! -e "$APP" ] && [ -d "$PREV" ]; then mv "$PREV" "$APP"; fi
+if [ ! -e "$VENV" ] && [ -d "$HOME_DIR/venv.prev" ]; then mv "$HOME_DIR/venv.prev" "$VENV"; fi
 
 WAS_LOADED=0; loaded && WAS_LOADED=1
 HAD_OLD=0; [ -e "$PLIST" ] && HAD_OLD=1
+HAD_APP=0; [ -e "$APP" ] && HAD_APP=1
+HAD_VENV=0; [ -e "$VENV" ] && HAD_VENV=1
+
+# Desfaz a troca a partir de QUALQUER ponto dela (falha de ativação, erro de comando ou sinal).
+restore() {
+  set +e
+  trap '' INT TERM HUP
+  echo "install: ativação falhou (${BS_ERR:-instalação interrompida}); restaurando o estado anterior" >&2
+  "$LAUNCHCTL" bootout "$DOMAIN/$LABEL" >/dev/null 2>&1
+  wait_unloaded || echo "install: aviso: o serviço novo não descarregou a tempo" >&2
+  if [ -d "$PREV" ]; then rm -rf "$APP"; mv "$PREV" "$APP"; elif [ "$HAD_APP" = 0 ]; then rm -rf "$APP"; fi
+  if [ -d "$HOME_DIR/venv.prev" ]; then rm -rf "$VENV"; mv "$HOME_DIR/venv.prev" "$VENV"; elif [ "$HAD_VENV" = 0 ]; then rm -rf "$VENV"; fi
+  if [ -f "$HOME_DIR/$LABEL.plist.prev" ]; then cp -p "$HOME_DIR/$LABEL.plist.prev" "$PLIST"; elif [ "$HAD_OLD" = 0 ]; then rm -f "$PLIST"; fi
+  rm -f "$HOME_DIR/$LABEL.plist.prev"
+  if [ "$WAS_LOADED" = 1 ] && ! { bootstrap_retry && confirm_running; }; then
+    echo "install: aviso: arquivos anteriores restaurados, mas o serviço anterior não reativou (${BS_ERR:-sem detalhe}). Rode '$APP/echoctl start'." >&2
+  fi
+}
+IN_TRANSITION=0
+on_exit() {
+  local rc=$?
+  [ "$IN_TRANSITION" = 1 ] && restore
+  rm -rf "$NEW" "$NEWVENV" "$PLIST_NEW" "$PLIST.tmp.$$"
+  exit "$rc"
+}
+trap on_exit EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 # Descarrega o job anterior ANTES de mexer em qualquer arquivo. Se não descarregar, aborta sem alterar nada.
 if [ "$WAS_LOADED" = 1 ]; then
+  rm -f "$HOME_DIR/$LABEL.plist.prev"; rm -rf "$PREV" "$HOME_DIR/venv.prev"
+  IN_TRANSITION=1
   rc=0; out="$("$LAUNCHCTL" bootout "$DOMAIN/$LABEL" 2>&1)" || rc=$?
   if ! wait_unloaded; then
+    IN_TRANSITION=0
     echo "install: o serviço anterior não descarregou (bootout código $rc: $(clean "$out")). Nada foi alterado; a versão anterior segue instalada. Rode '$APP/echoctl restart' e tente de novo." >&2
-    rm -rf "$NEW" "$NEWVENV" "$PLIST_NEW"
     exit 1
   fi
 fi
 
 rm -rf "$PREV" "$HOME_DIR/venv.prev" "$HOME_DIR/$LABEL.plist.prev"
-[ -d "$APP" ] && mv "$APP" "$PREV"
-[ -d "$VENV" ] && mv "$VENV" "$HOME_DIR/venv.prev"
-[ "$HAD_OLD" = 1 ] && cp -p "$PLIST" "$HOME_DIR/$LABEL.plist.prev"
+IN_TRANSITION=1
+if [ -d "$APP" ]; then mv "$APP" "$PREV"; fi
+if [ -d "$VENV" ]; then mv "$VENV" "$HOME_DIR/venv.prev"; fi
+if [ "$HAD_OLD" = 1 ]; then cp -p "$PLIST" "$HOME_DIR/$LABEL.plist.prev"; fi
 mv "$NEW" "$APP"; mv "$NEWVENV" "$VENV"
-cp "$PLIST_NEW" "$PLIST.tmp.$$" && mv "$PLIST.tmp.$$" "$PLIST"
+# Em linhas separadas: numa lista `a && b` o set -e ignoraria a falha do primeiro comando.
+cp "$PLIST_NEW" "$PLIST.tmp.$$"
+mv "$PLIST.tmp.$$" "$PLIST"
 
-rollback() {
-  echo "install: ativação falhou (${BS_ERR:-sem detalhe}); restaurando o estado anterior" >&2
-  "$LAUNCHCTL" bootout "$DOMAIN/$LABEL" >/dev/null 2>&1 || true
-  wait_unloaded || echo "install: aviso: o serviço novo não descarregou a tempo" >&2
-  rm -rf "$APP" "$VENV"
-  [ -d "$PREV" ] && mv "$PREV" "$APP"
-  [ -d "$HOME_DIR/venv.prev" ] && mv "$HOME_DIR/venv.prev" "$VENV"
-  if [ "$HAD_OLD" = 1 ]; then cp -p "$HOME_DIR/$LABEL.plist.prev" "$PLIST"; else rm -f "$PLIST"; fi
-  rm -f "$HOME_DIR/$LABEL.plist.prev"
-  if [ "$WAS_LOADED" = 1 ] && ! bootstrap_retry; then
-    echo "install: aviso: arquivos anteriores restaurados, mas o serviço anterior não reativou (${BS_ERR:-sem detalhe}). Rode '$APP/echoctl start'." >&2
-  fi
-  exit 1
-}
-bootstrap_retry || rollback
+{ bootstrap_retry && confirm_running; } || exit 1
+IN_TRANSITION=0
 
 rm -rf "$PREV" "$HOME_DIR/venv.prev" "$HOME_DIR/$LABEL.plist.prev"
 echo "Echo instalado e ativo ($LABEL). Controle: $APP/echoctl status|stop|start|restart|logs"
