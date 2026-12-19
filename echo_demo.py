@@ -117,7 +117,9 @@ def build_view(channel: str, lead_id: Optional[str], members: List[tuple], worki
             swap.add(PROVIDER_NAMES["gemini/antigravity"])
         if usage.codex:
             swap.add(PROVIDER_NAMES["codex"])
-        usage, agy = usage.grok, usage.agy + usage.codex
+        if usage.opencode:
+            swap.add(PROVIDER_NAMES["opencode"])
+        usage, agy = usage.grok, usage.agy + usage.codex + usage.opencode
     if banner or working is None:
         usage, agy = None, ()
     else:

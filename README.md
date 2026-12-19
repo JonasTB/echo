@@ -402,3 +402,27 @@ hoje as janelas de um mesmo provedor são fundidas num único cartão. Módulo: 
   `test_echo_agy_usage.py`, `test_echo_codex_usage.py`; `tests/render_cp015.py` gera capturas sintéticas. O instalador copia
   `echo_provider_usage.py` (teste de regressão em `test_echo_installer.py`).
 - **Limites conhecidos**: a legibilidade a ~3 palmos na TURZX física é aceite humano, ainda não medido por testes.
+
+## CP 014-C: franquia do OpenCode Go no rodapé
+
+Fonte: endpoint documentado pelo provedor, `GET https://opencode.ai/inference/go/v1/usage`
+([documentação](https://opencode.ai/docs/go)). Somente leitura, sem inferência, a cada 120 s. Janelas de 5H, semanal e
+mensal, percentual restante (100 menos o usado informado) e horário de renovação. O escopo é a assinatura Go: não cobre
+modelos gratuitos nem saldo avulso do workspace. Estatísticas locais de tokens (`opencode stats`) não são usadas.
+
+**Ativação (opcional).** O Echo usa só uma chave guardada por você no Porta-chaves; não lê arquivos do OpenCode. No
+Terminal (a chave é pedida na tela e não fica no histórico):
+
+```sh
+security add-generic-password -a "$USER" -s echo-opencode-go -T /usr/bin/security -w
+```
+
+Para desligar: `security delete-generic-password -s echo-opencode-go`. Sem o item, nada muda no rodapé e nada é
+consultado na rede. A documentação não descreve chave somente leitura: a mesma chave também autoriza inferência. Prefira
+uma chave própria para o Echo, que possa ser revogada sem afetar o restante (no Go Teams, a chave pessoal do membro).
+
+| Situação | Rodapé |
+|---|---|
+| sem chave no Porta-chaves | como antes (cartão genérico, só se houver agente OpenCode) |
+| chave recusada (401) ou sem assinatura Go (403) | cartão neutro "OpenCode" |
+| falha, prazo de 5 s ou resposta inválida | mantém a última amostra até 240 s; depois "desatualizado" |

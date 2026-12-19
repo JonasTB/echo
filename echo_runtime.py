@@ -30,6 +30,7 @@ import echo_agy_usage as ea
 import echo_codex_usage as ecx
 import echo_grok_usage as eg
 import echo_observer as eo
+import echo_opencode_usage as eoc
 import echo_stream as es
 
 LABEL = "local.echo.runtime"
@@ -322,6 +323,8 @@ def main(argv=None, err=None, ombro=None, clock=time.monotonic, read=None, roste
     p.add_argument("--grok-bin", help="caminho absoluto da CLI do Grok; sem ele o consumo do Grok fica desligado")
     p.add_argument("--codex-bin", help="caminho absoluto da CLI do Codex; sem ele o consumo do Codex fica desligado")
     p.add_argument("--agy-bin", help="caminho absoluto da CLI do Antigravity (agy); sem ele o consumo do Antigravity fica desligado")
+    p.add_argument("--opencode-go", action="store_true",
+                   help="consumo do OpenCode Go; só consulta se houver a chave '%s' no Porta-chaves" % eoc.SERVICE)
     p.add_argument("--metrics", action="store_true", help="métricas agregadas a cada 5 s no log")
     p.add_argument("--stderr", action="store_true", help="registra no stderr em vez do arquivo (diagnóstico em foreground)")
     args = p.parse_args(argv)
@@ -380,7 +383,8 @@ def _serve(args, sink, stop, ombro, clock, read, roster) -> int:
         grok = eg.GrokUsage(args.grok_bin, log=sink.line) if args.grok_bin else None
         agy = ea.AgyUsage(args.agy_bin, log=sink.line) if args.agy_bin else None
         codex = ecx.CodexUsage(args.codex_bin, log=sink.line) if args.codex_bin else None
-        usage = ea.Usages(grok, agy, codex) if agy or codex else grok
+        opencode = eoc.OpenCodeUsage(log=sink.line) if args.opencode_go else None
+        usage = ea.Usages(grok, agy, codex, opencode) if agy or codex or opencode else grok
         code = Service(args, sink, stop, ombro, clock, read, roster, usage).run()
         sink.line("serviço encerrado")
         return code

@@ -48,6 +48,7 @@ class UsageSet:
     grok: Optional[eg.Card]
     agy: Tuple[AgyCard, ...]
     codex: Tuple[AgyCard, ...] = ()                 # CP 014-B: cartões do Codex (mesmo formato; vazio = desligado)
+    opencode: Tuple[AgyCard, ...] = ()              # CP 014-C: cartões do OpenCode Go (vazio = desligado ou sem chave)
 
 
 def _percent(fraction) -> Optional[int]:
@@ -155,11 +156,11 @@ class Usages:
     só o cartão do Grok quando nem o Antigravity nem o Codex estão ligados (comportamento do CP 013), senão um UsageSet.
     As primeiras consultas saem defasadas em STAGGER_S, na ordem Grok, Antigravity, Codex; depois cada uma segue a 120 s."""
 
-    def __init__(self, grok: Optional[eg.GrokUsage], agy: Optional["AgyUsage"], codex=None):
-        self.grok, self.agy, self.codex = grok, agy, codex
+    def __init__(self, grok: Optional[eg.GrokUsage], agy: Optional["AgyUsage"], codex=None, opencode=None):
+        self.grok, self.agy, self.codex, self.opencode = grok, agy, codex, opencode
 
     def _workers(self):
-        return [w for w in (self.grok, self.agy, self.codex) if w]
+        return [w for w in (self.grok, self.agy, self.codex, self.opencode) if w]
 
     def start(self) -> None:
         for i, w in enumerate(self._workers()):
@@ -171,7 +172,8 @@ class Usages:
             w.stop()
 
     def card(self):
-        if self.agy is None and self.codex is None:
+        if self.agy is None and self.codex is None and self.opencode is None:
             return self.grok.card() if self.grok else None
         return UsageSet(self.grok.card() if self.grok else None, self.agy.card() if self.agy else (),
-                        self.codex.card() if self.codex else ())
+                        self.codex.card() if self.codex else (),
+                        self.opencode.card() if self.opencode else ())

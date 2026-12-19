@@ -2,7 +2,7 @@
 
 Não coleta nada: recebe o que `echo_demo.build_view` já entrega (nomes em uso, cartão do Grok, cartões de Antigravity e
 Codex por janela) e os junta POR PROVEDOR: anel externo = janela mais curta (5H), anel interno = semanal (7D), um só
-anel quando só há uma janela. Cada anel tem a cor da própria franquia restante. Nada é inventado: janela, percentual e
+anel quando só há uma janela; com três (OpenCode Go), o mensal é o anel mais interno. Cada anel tem a cor da própria franquia restante. Nada é inventado: janela, percentual e
 reset aparecem só se vieram da coleta; janela vencida mostra "—" e "desatualizado", nunca o percentual antigo.
 
 O painel inteiro só muda quando os cartões mudam (o reset anda a cada minuto), então é desenhado uma vez e colado por
@@ -126,7 +126,7 @@ def _tint(color) -> tuple:
 
 @lru_cache(maxsize=64)
 def _rings(size: int, percents: Tuple[Optional[int], ...], state: str):
-    """Indicador circular (RGBA): 0 janelas = tracejado neutro/âmbar; 1 = anel único; 2 = externo (curta) e interno (semanal)."""
+    """Indicador circular (RGBA): 0 janelas = tracejado neutro/âmbar; 1 = anel único; 2 ou 3 = do externo (mais curta) ao interno."""
     S = size * SS
     tile = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(tile)
@@ -142,6 +142,10 @@ def _rings(size: int, percents: Tuple[Optional[int], ...], state: str):
         r, stroke = S * 0.39, max(5.5, S * 0.095)
         radii = [r]
         disc = r - stroke * 1.45
+    elif len(percents) == 3:                                   # CP 014-C: 5H, 7D e MÊS (mesma regra, traço mais fino)
+        r, stroke = S * 0.46, max(4.0, S * 0.068)
+        radii = [r - i * stroke * 1.45 for i in range(3)]
+        disc = max(4.0, radii[2] - stroke * 1.32)
     else:
         r, stroke = S * 0.46, max(5.0, S * 0.088)
         radii = [r, r - stroke - stroke * 0.62]
@@ -182,7 +186,10 @@ def _reset_options(card: ProviderCard) -> List[str]:
             elif w.countdown:
                 out.append("%s %s" % (w.label, short_countdown(w.countdown)))
         return " · ".join(out)
-    return [t for t in (parts(False), parts(True)) if t]
+    options = [parts(False), parts(True)]
+    if len(wins) == 3:                      # cartão estreito: só os tempos, na ordem das linhas (5H, 7D, MÊS)
+        options.append(" · ".join(short_countdown(w.countdown).replace(" ", "") or "—" for w in wins))
+    return [t for t in options if t]
 
 
 def _fit_option(d, options: List[str], font, width: int) -> str:
@@ -194,6 +201,7 @@ def _fit_option(d, options: List[str], font, width: int) -> str:
 
 SIZES = {"large": dict(title=19, group=13, win=17, pct=36, ring=76), "small": dict(title=16, group=12, win=15, pct=31, ring=70)}
 RESET_PT = 16
+THREE = dict(win=14, pct=26)                         # fontes quando o provedor tem três janelas
 
 
 def _draw_card(panel, d, box, card: ProviderCard, n: int) -> None:
@@ -225,6 +233,9 @@ def _draw_card(panel, d, box, card: ProviderCard, n: int) -> None:
         d.text(((left + right) // 2, top + body // 2 + round(sz["pct"] * 0.36)), "—", font=f_pct,
                fill=STALE_TEXT if card.state == "stale" else MUTED, anchor="ms")
     else:
+        if len(card.windows) == 3:                   # três linhas no mesmo corpo: percentual menor, sem sobrepor
+            f_win, f_pct = ed._font_bold(THREE["win"]), ed._font_bold(THREE["pct"])
+            sz = dict(sz, pct=THREE["pct"])
         shown = [wi.label for wi in card.windows]
         texts = ["%d%%" % wi.percent if wi.percent is not None else "—" for wi in card.windows]
         pct_w = max(int(d.textlength(t, font=f_pct)) for t in texts)

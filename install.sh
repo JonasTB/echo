@@ -75,7 +75,7 @@ chmod 700 "$HOME_DIR" "$HOME_DIR/logs"
 NEW="$HOME_DIR/app.new" PREV="$HOME_DIR/app.prev"
 rm -rf "$NEW"; mkdir -p "$NEW/driver"
 trap 'rm -rf "$NEW"' EXIT
-for f in echo_agy_usage.py echo_capture.py echo_codex_usage.py echo_demo.py echo_grok_usage.py echo_mascots.py echo_observer.py echo_orbit.py echo_provider_usage.py echo_runtime.py echo_stream.py echoctl requirements-demo.txt THIRD_PARTY_NOTICES.md README.md; do
+for f in echo_agy_usage.py echo_capture.py echo_codex_usage.py echo_demo.py echo_grok_usage.py echo_mascots.py echo_observer.py echo_opencode_usage.py echo_orbit.py echo_provider_usage.py echo_runtime.py echo_stream.py echoctl requirements-demo.txt THIRD_PARTY_NOTICES.md README.md; do
   [ -f "$SRC/$f" ] || die "falta $SRC/$f"
   cp "$SRC/$f" "$NEW/$f"
 done
@@ -98,7 +98,7 @@ fi
 
 PLIST_NEW="$HOME_DIR/$LABEL.plist.new"
 trap 'rm -rf "$NEW" "$NEWVENV" "$PLIST_NEW"' EXIT
-ARGS=("$VENV/bin/python" "$APP/echo_runtime.py" --channel-id "$CHANNEL" --ombro-dir "$APP/driver" --grok-bin "$GROK" --agy-bin "$AGY" --codex-bin "$CODEX")
+ARGS=("$VENV/bin/python" "$APP/echo_runtime.py" --channel-id "$CHANNEL" --ombro-dir "$APP/driver" --grok-bin "$GROK" --agy-bin "$AGY" --codex-bin "$CODEX" --opencode-go)
 [ "$CAPTURE" = 1 ] && ARGS+=(--capture)
 [ "$FLIP" = 1 ] && ARGS+=(--flip)
 /usr/bin/python3 -B - "$PLIST_NEW" "$LABEL" "$HOME_DIR" "${ECHO_HOME:-}" "${ARGS[@]}" <<'PY'
