@@ -118,15 +118,16 @@ def mascot_size(h: int) -> Tuple[int, int]:
 # ---------------------------------------------------------------- Mission Control orbital: líder no eixo, demais em órbita
 # CP 011: escala +10% aprovada em 1280x720 (margens, anéis, rótulos e faixas; mesma composição orbital).
 ORBIT_MARGIN = 24                                 # margem lateral da órbita (a grade de fallback segue em MARGIN)
-AREA_TOP, AREA_BOTTOM = 102, 536                  # área orbital (canal e cabeçalho acima; faixa de comunicação abaixo)
-STRIP = Box(ORBIT_MARGIN, 544, W - 2 * ORBIT_MARGIN, 40)        # comunicação e delegação (futuro)
-FOOTER = Box(ORBIT_MARGIN, 622, W - 2 * ORBIT_MARGIN, 88)       # consumo dos provedores (+6 px do protótipo); altura fixa
+# CP 015: rodapé Provider Usage de 166 px fixos (prévia aprovada); a órbita sobe, sem mudar o tamanho de nenhum agente.
+AREA_TOP, AREA_BOTTOM = 102, 502                  # área orbital (canal e cabeçalho acima; faixa de comunicação abaixo)
+STRIP = Box(ORBIT_MARGIN, 504, W - 2 * ORBIT_MARGIN, 30)        # comunicação e delegação
+FOOTER = Box(ORBIT_MARGIN, 540, W - 2 * ORBIT_MARGIN, 166)      # contêiner Provider Usage; altura fixa, 14 px de margem inferior
 ORBIT_MAX = 7                                     # satélites na órbita; acima disso, a grade existente
 LEAD_R, SAT_R = 77, 64                            # raio dos anéis (+10% sobre o CP 010-B)
 LEAD_MASCOT_H, SAT_MASCOT_H = 128, 106            # camada do Animador; extras (engrenagem, linhas) ficam dentro do anel
 LABEL_W, NAME_H, STATE_H, LABEL_GAP = 166, 25, 19, 6
 LEAD_PAD = 16                                     # espaço acima do anel do líder para a etiqueta LÍDER
-ORBIT_CX, SLOT_CY, SLOT_RX, SLOT_RY = W // 2, 326, 552, 94
+ORBIT_CX, SLOT_CY, SLOT_RX, SLOT_RY = W // 2, 300, 552, 88
 # posições dos satélites: deslocamento horizontal em relação ao eixo e metade da órbita (u = acima, l = abaixo)
 _SLOTS = {
     1: ((0, "l"),),
@@ -175,24 +176,21 @@ def _orbit(n_rest: int, has_lead: bool) -> Optional[Geometry]:
     return g if orbit_fits(g) else None
 
 
-FOOTER_GAP, MIN_PROVIDER_W, WIDE_MAX, MAX_PROVIDER_ROWS = 10, 180, 3, 3   # rodapé de 88 px: no máximo 3 linhas de >= 22 px
+CARD_PAD, CARD_GAP, CARD_TOP, CARD_BOTTOM, CARD_MAX_W, MAX_ONE_ROW = 8, 8, 25, 7, 460, 5
 
 
-def provider_slots(n: int, box: Box = FOOTER) -> List[Tuple[Box, str]]:
-    """Retângulos de provedores no rodapé, de altura total fixa: até 3 largos (nome e situação), depois uma linha
-    compacta enquanto cada retângulo tiver >= 180 px, e só então mais linhas. Nunca omite provedor."""
+def provider_slots(n: int, box: Box = FOOTER) -> List[Box]:
+    """Um cartão por provedor dentro do contêiner de altura fixa: 1 a 5 numa linha, centralizados e com no máximo 460 px
+    de largura; acima disso (inalcançável com os cinco provedores conhecidos) duas linhas compactas. Nunca omite provedor."""
     if n <= 0:
         return []
-    if n <= WIDE_MAX:
-        per_row, rows, mode, cap_h = n, 1, "wide", 72
-    else:
-        per_row, rows, mode, cap_h = n, 1, "compact", 56
-        while (box.w - FOOTER_GAP * (per_row - 1)) // per_row < MIN_PROVIDER_W and per_row > 1 and rows < MAX_PROVIDER_ROWS:
-            rows += 1
-            per_row = math.ceil(n / rows)
-    w = min(392 if mode == "wide" else box.w, (box.w - FOOTER_GAP * (per_row - 1)) // per_row)
-    h = min(cap_h, (box.h - FOOTER_GAP * (rows - 1)) // rows)
-    return [(Box(box.x + (i % per_row) * (w + FOOTER_GAP), box.y + (i // per_row) * (h + FOOTER_GAP), w, h), mode)
+    rows = 1 if n <= MAX_ONE_ROW else 2
+    per_row = math.ceil(n / rows)
+    inner_w, inner_h = box.w - 2 * CARD_PAD, box.h - CARD_TOP - CARD_BOTTOM
+    w = min(CARD_MAX_W, (inner_w - CARD_GAP * (per_row - 1)) // per_row)
+    h = (inner_h - CARD_GAP * (rows - 1)) // rows
+    left = box.x + CARD_PAD + (inner_w - (w * per_row + CARD_GAP * (per_row - 1))) // 2
+    return [Box(left + (i % per_row) * (w + CARD_GAP), box.y + CARD_TOP + (i // per_row) * (h + CARD_GAP), w, h)
             for i in range(n)]
 
 

@@ -19,6 +19,7 @@ import echo_demo as ed  # noqa: E402
 import echo_grok_usage as eg  # noqa: E402
 import echo_mascots as em  # noqa: E402
 import echo_orbit  # noqa: E402
+import echo_provider_usage as pu  # noqa: E402
 from test_echo_grok_usage import Clock, Cli, FakeStop  # noqa: E402
 from test_echo_mascots import Spy, members_of  # noqa: E402
 from PIL import Image, ImageChops  # noqa: E402
@@ -403,32 +404,29 @@ class Footer(unittest.TestCase):
         mascots, geom = em.build(["id%02d" % i for i in range(len(view.members))], "id00")
         return ed.render_mascot_view(view, mascots, geom, 1.0)
 
-    def test_every_footer_size_draws_both_cards_inside_their_slots_without_overlap(self):
-        for extra in (0, 1, 2, 4, 8, 12):
+    def test_every_footer_size_draws_one_merged_antigravity_card_inside_its_slot_without_overlap(self):
+        for extra in (0, 1, 2):                                                     # 3, 4 e 5 provedores (o máximo conhecido)
             names = tuple("Aa%02d" % i for i in range(extra)) + ("Claude",)
             view = self.view(ea.UsageSet(self.GROK, self.AGY), names)
-            n = len(view.providers)
-            slots = em.provider_slots(n)
-            for entry in view.agy:
-                box, mode = slots[view.providers.index(entry.slot)]
-                img = Image.new("RGB", (1280, 720), echo_orbit.BG)
-                with Spy() as spy:
-                    ed.draw_usage_card(img, box, mode, entry.title, entry.card)
-                texts = [(t, b) for t, b in spy.items if t]
-                shown = [t for t, _ in texts]
-                self.assertTrue(any(t.startswith("Antigravity") for t in shown), (n, shown))
-                self.assertIn("%d%%" % entry.card.percent, shown)
-                for i, (t, b) in enumerate(texts):
-                    self.assertTrue(box.x <= b[0] and b[2] <= box.x + box.w and box.y <= b[1] and b[3] <= box.y + box.h,
-                                    (n, t, b, box))
-                    if mode == "wide" or not t.startswith("Antigravity"):
-                        self.assertNotIn("...", t)                       # só o título dos cartões estreitos pode ser abreviado
-                    for u, c in texts[i + 1:]:
-                        self.assertFalse(b[0] < c[2] and c[0] < b[2] and b[1] < c[3] and c[1] < b[3], (n, t, u))
-                if box.h >= 39:
-                    self.assertTrue(any(entry.card.window in t for t in shown), (n, shown))
+            cards = pu.cards_for(view)
+            n = len(cards)
+            self.assertEqual(n, extra + 3, extra)                                   # Antigravity (5h+semanal juntos), Claude, Grok...
+            slot = em.provider_slots(n)[[c.name for c in cards].index("Antigravity")]
+            with Spy() as spy:
+                self.render(view)
+            texts = [(t, b) for t, b in spy.items if t and slot.x <= b[0] and b[2] <= slot.x + slot.w and slot.y <= b[1] and b[3] <= slot.y + slot.h]
+            shown = [t for t, _ in texts]
+            self.assertIn("Antigravity", shown)
+            self.assertEqual([t for t in shown if t in ("5H", "7D")], ["5H", "7D"])
+            self.assertIn("72%", shown)
+            self.assertIn("18%", shown)
+            self.assertEqual(sum(1 for c in cards if c.name == "Antigravity"), 1)   # uma única vez, não uma por janela
+            for i, (t, b) in enumerate(texts):
+                self.assertNotIn("...", t)
+                for u, c in texts[i + 1:]:
+                    self.assertFalse(b[0] < c[2] and c[0] < b[2] and b[1] < c[3] and c[1] < b[3], (n, t, u))
 
-    def test_only_the_provider_slots_change_and_the_footer_height_is_fixed(self):
+    def test_only_the_provider_cards_change_and_the_footer_height_is_fixed(self):
         members = members_of(6)
         mascots, geom = em.build([m[0] for m in members], "id00")
         for names in (("Claude",), ("Claude", "Codex", "OpenCode")):
@@ -437,8 +435,8 @@ class Footer(unittest.TestCase):
             plain = ed.build_view("Echo", "id00", members, {"id00": "codex"}, providers=view.providers)
             diff = ImageChops.difference(ed.render_mascot_view(view, mascots, geom, 1.0),
                                          ed.render_mascot_view(plain, mascots, geom, 1.0)).getbbox()
-            slots = em.provider_slots(len(view.providers))
-            lo, hi = min(b.y for b, _ in slots), max(b.y + b.h for b, _ in slots)
+            slots = em.provider_slots(len(pu.cards_for(view)))
+            lo, hi = min(b.y for b in slots), max(b.y + b.h for b in slots)
             self.assertIsNotNone(diff)
             self.assertTrue(lo <= diff[1] and diff[3] <= hi, (diff, lo, hi))
             self.assertLessEqual(hi, em.FOOTER.y + em.FOOTER.h)
@@ -448,11 +446,12 @@ class Footer(unittest.TestCase):
         mascots, geom = em.build([m[0] for m in members], "id00")
         names = ("Claude", "Codex")
         both = ed.build_view("Echo", "id00", members, {"id00": "codex"}, providers=names, usage=ea.UsageSet(self.GROK, self.AGY))
-        solo = ed.build_view("Echo", "id00", members, {"id00": "codex"}, providers=names + ("Antigravity 5h", "Antigravity semanal"),
-                             usage=self.GROK)
-        self.assertEqual(both.providers, solo.providers)
+        solo = ed.build_view("Echo", "id00", members, {"id00": "codex"}, providers=names + ("Gemini/Antigravity",),
+                             usage=ea.UsageSet(self.GROK, ea.cards_of(None, 0, 0)))
+        self.assertEqual([c.name for c in pu.cards_for(both)], [c.name for c in pu.cards_for(solo)])
         a, b = ed.render_mascot_view(both, mascots, geom, 1.0), ed.render_mascot_view(solo, mascots, geom, 1.0)
-        box, _ = em.provider_slots(len(both.providers))[both.providers.index("Grok")]
+        names_ = [c.name for c in pu.cards_for(both)]
+        box = em.provider_slots(len(names_))[names_.index("Grok")]
         crop = (box.x, box.y, box.x + box.w, box.y + box.h)
         self.assertIsNone(ImageChops.difference(a.crop(crop), b.crop(crop)).getbbox())
 
@@ -461,11 +460,11 @@ class Footer(unittest.TestCase):
         with Spy() as spy:
             self.render(view)
         shown = [t for t, _ in spy.items]
-        self.assertIn("Antigravity · Pro", shown)
-        self.assertIn("Antigravity · Flash", shown)
+        self.assertIn("Antigravity", shown)
+        self.assertIn(pu.MIXED_GROUPS, shown)                                       # Pro e Flash: nunca um total único
         self.assertIn("72%", shown)
         self.assertIn("18%", shown)
-        self.assertTrue(any("5h" in t for t in shown) and any("semanal" in t for t in shown))
+        self.assertTrue("5H" in shown and "7D" in shown)
         self.assertFalse(any("Total" in t or "total" in t for t in shown))
 
     def test_colours_follow_the_thresholds_for_antigravity_cards(self):

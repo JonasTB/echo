@@ -175,6 +175,40 @@ class Installer(unittest.TestCase):
         self.assertIn("mascotinhos", run.stderr)
         self.assertNotIn(str(ROOT), run.stderr)
 
+    def test_installed_tree_contains_every_local_module_the_runtime_imports(self):
+        import ast
+        self.assertEqual(self.install().returncode, 0)
+        app = self.home / "app"
+        self.assertTrue((app / "echo_provider_usage.py").is_file())                   # CP 015: importado por echo_orbit
+        shipped = {p.stem for p in app.glob("*.py")}
+        local = {p.stem for p in ROOT.glob("echo_*.py")}
+        seen, todo = set(), ["echo_runtime"]
+        while todo:                                                                    # fecho transitivo dos imports locais
+            mod = todo.pop()
+            if mod in seen:
+                continue
+            seen.add(mod)
+            for node in ast.walk(ast.parse((ROOT / (mod + ".py")).read_text())):
+                names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                        [node.module] if isinstance(node, ast.ImportFrom) and node.module else []
+                todo += [n.split(".")[0] for n in names if n.split(".")[0] in local]
+        self.assertIn("echo_provider_usage", seen)
+        self.assertEqual(sorted(seen - shipped), [], "módulos importados e não instalados")
+
+    def test_staged_installed_tree_imports_runtime_in_isolation(self):
+        try:
+            import PIL  # noqa: F401
+        except ImportError:
+            self.skipTest("Pillow ausente neste Python")
+        self.assertEqual(self.install().returncode, 0)
+        app = self.home / "app"
+        code = ("import sys; sys.path.insert(0, %r); import echo_runtime, echo_orbit, echo_provider_usage as pu; "
+                "print(pu.__file__)" % str(app))
+        run = subprocess.run([sys.executable, "-I", "-B", "-c", code], cwd="/", capture_output=True, text=True, timeout=120,
+                             env={"PATH": "/usr/bin:/bin", "HOME": str(self.t / "home")})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.strip(), str(app / "echo_provider_usage.py"))
+
     def test_install_twice_is_idempotent(self):
         self.assertEqual(self.install().returncode, 0)
         first = (self.tree(self.home), self.plist.read_bytes())

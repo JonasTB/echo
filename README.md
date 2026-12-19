@@ -169,10 +169,9 @@ registrado ou gravado. Pares em ordem binária dos IDs internos, sem repetição
   demais cenários o p95 <= 100 ms continua exigido. Ensaio:
   `VENV/bin/python -B tests/bench_associations.py [amostras] [--render]`.
 
-Rodapé "Provider Usage" de altura fixa: um cartão por provedor distinto dos agentes
-em WORKING (sem duplicar), uma linha enquanto couber, depois modo compacto em duas linhas; sem valores, sem
-janelas 5h/7d presumidas, e "consumo indisponível" quando não há dado. Exceção: o cartão do Grok mostra a franquia real (CP 013, no serviço). Acima de 7 satélites, ou se a órbita não
-couber, entra a grade de cartões, sem omitir ninguém. A faixa de aviso fica reservada.
+Rodapé "Provider Usage" (vigente desde o CP 015, ver a seção "CP 015"): altura fixa de 166 px, um cartão por provedor
+distinto, sem duplicar e sem janelas presumidas; sem dado, o cartão mostra "indisponível". Acima de 7 satélites, ou se a
+órbita não couber, entra a grade de cartões, sem omitir ninguém. A faixa de aviso fica reservada.
 
 Arquitetura: uma thread lê a atividade a cada 1 s (`--interval` não vale neste modo), independente do envio, e
 publica o retrato mais recente num único slot (sem fila). O laço de quadros é o único que fala com a tela:
@@ -227,9 +226,9 @@ Avisos de terceiros em `THIRD_PARTY_NOTICES.md`.
 ## CP 011 r2: escala +10%, nomes compactos, cor do perfil, UNKNOWN
 
 - **Geometria +10%** (1280×720): anéis 2 px, ligações neutras 2,2 px, faixa 16 pt, nomes 15–21 pt, rodapé +6 px
-  em relação ao protótipo (área de uso/quota preservada). Constantes em `echo_mascots.py` e `echo_orbit.py`.
+  em relação ao protótipo (descrição histórica do CP 011; o rodapé atual é o do CP 015). Constantes em `echo_mascots.py` e `echo_orbit.py`.
   Com 6 satélites os encaixes laterais ficam em ±177/354/532 para manter folga ≥ 11 px entre pegadas.
-  O rodapé compacto limita-se a 3 linhas (acima de 18 provedores as colunas ficam < 180 px).
+  (Histórico: o rodapé compacto de 3 linhas deste checkpoint foi substituído no CP 015.)
 - **Nomes compactos** (só exibição, `echo_demo.display_name`): Engineering Maestro→Maestro, Senior Developer / Builder→Builder,
   Senior Code Reviewer→Reviewer, Research & Benchmark Engineer→Research, Knowledge Manager→Knowledge, Visual Designer→Designer.
   Colisões após o mapeamento recebem o sufixo estável `(i/n)` na órbita, na faixa e no fallback.
@@ -240,7 +239,7 @@ Avisos de terceiros em `THIRD_PARTY_NOTICES.md`.
   A forma continua pelo hash do ID; a cor do perfil só substitui a cor.
 - **UNKNOWN**: anel e rótulo neutros e estáticos, com contraste maior que o anterior e distinto de WORKING.
 - **Testes**: `tests/test_echo_cp011.py` (novo) + ampliações em `test_echo_observer.py`; ajustes em `test_echo_mascots.py`
-  apenas para as constantes aprovadas (margem, rodapé 88 px, linhas do rodapé).
+  apenas para as constantes aprovadas (margem, rodapé de 88 px e linhas do rodapé, valores históricos; o CP 015 os trocou por 166 px).
 - **Benchmark pareado** (base × candidata, sem/com captura, 3×60 s, ordem alternada, régua ≤ 1,25, medianas):
   `python -B tests/bench_cp011.py --base DIR_BASE --candidata DIR_CANDIDATA` (sem `--sem-bind` usa o socket Unix real;
   `--sem-bind` = socketpair, resultado PARCIAL). Saída 0 OK, 1 falhou, 3 inconclusivo.
@@ -306,6 +305,7 @@ até 50, vermelho de 0 a 20. A cor indica franquia, não falha do provedor.
 
 Com a consulta ligada, o cartão do Grok aparece mesmo sem agente Grok em trabalho, então conta como mais um provedor na
 divisão do rodapé. Não aparece com aviso de fonte indisponível nem na grade (mais de 7 satélites), que não tem rodapé.
+(Descrição do CP 013; a apresentação atual é a do CP 015.)
 
 **Limites conhecidos:** o formato real da resposta não foi conferido com a CLI real neste desenvolvimento (testes com
 respostas simuladas); se a CLI mudar o formato, o cartão fica neutro. Uma queda brusca do Echo pode deixar a consulta em
@@ -324,12 +324,12 @@ nada gravado além de uma frase fixa por mudança: `consumo Antigravity: ...`). 
 opcionalmente, `reset_time` (ISO-8601 com fuso). Fração inválida, não finita ou fora de 0..1 descarta o bucket; percentual
 arredondado para baixo; reset ausente ou inválido mantém o percentual sem contagem regressiva. Por janela vale o **menor**
 restante válido (desempate pelo menor `id`); no máximo **2 cartões** (5h e semanal), cada um com o rótulo compacto do grupo
-(`Antigravity · <grupo>`). O grupo de origem é sempre exibido; grupos distintos nunca são fundidos, mesmo com ids de bucket iguais (o Echo não
+(`Antigravity · <grupo>`; no CP 015 o grupo vai no canto do cartão do provedor). O grupo de origem é sempre exibido; grupos distintos nunca são fundidos, mesmo com ids de bucket iguais (o Echo não
 infere escopo compartilhado). O percentual é do grupo mostrado, nunca da conta inteira, e limites não são somados.
 
 | Situação | Cartão |
 | --- | --- |
-| amostra válida | um cartão por janela (5h, semanal) |
+| amostra válida | uma janela (5h, semanal) no cartão do provedor (CP 015; no CP 014-A eram cartões separados) |
 | mais de 240 s sem sucesso, ou janela passou do reset | "desatualizado" (a janela vencida isoladamente) |
 | CLI ausente, falha, resposta inválida ou sem franquia válida | um cartão neutro "Antigravity" |
 
@@ -359,7 +359,7 @@ consulta está ligada (nunca um cartão genérico a mais).
 
 | Situação | Cartão |
 | --- | --- |
-| amostra válida | um cartão por janela (5h, semanal) |
+| amostra válida | uma janela (5h, semanal) no cartão do provedor (CP 015; no CP 014-B eram cartões separados) |
 | mais de 240 s sem sucesso, ou janela passou do reset | "desatualizado" |
 | CLI ausente, falha, resposta inválida/grande ou sem janela reconhecida | um cartão neutro "Codex" |
 
@@ -372,5 +372,33 @@ aquisição de 1 s ficam como estão.
 dá `/usr/bin:/bin`: o filho recebe a pasta da própria CLI à frente do `PATH` (instalação usual com `node` ao lado). A conferência
 saneada do contrato real (só nomes e tipos) é `tests/check_codex_fields.py /caminho/absoluto/codex`.
 
-**Limites conhecidos:** com 11 entradas no rodapé (Grok, 2 Antigravity, 2 Codex e mais provedores) tudo cabe sem sobreposição,
-mas a legibilidade a ~3 palmos é um aceite técnico provisório; o refinamento visual fica para um checkpoint próprio.
+**Limites conhecidos (histórico CP 014-B; com 11 entradas por janela no rodapé antigo):** a legibilidade a ~3 palmos é um aceite técnico provisório; o refinamento visual fica para um checkpoint próprio.
+
+## CP 015: Provider Usage redesenhado (rodapé de 166 px)
+
+Só a apresentação mudou: coleta, cadências (atividade 1 s, franquias 120 s, 15 FPS), Mascotinhos, associações, captura,
+runtime e reconexão são os dos checkpoints anteriores. Os cartões por janela dos CP 013 a 014-B acima são histórico:
+hoje as janelas de um mesmo provedor são fundidas num único cartão. Módulo: `echo_provider_usage.py`; geometria em
+`echo_mascots.py` (`FOOTER`, `provider_slots`).
+
+- **Rodapé fixo de 166 px** (1232×166, a partir de y=540), com cartões de 134 px de altura. A área orbital foi comprimida
+  (a folga entre o rótulo do líder e o satélite central é de 2 px, antes 11 px); os tamanhos dos Mascotinhos não mudaram.
+- **Um cartão por provedor**: nome no topo, grupo de modelos discreto no canto (ou "grupos distintos" se as janelas vêm de
+  grupos diferentes; grupos nunca são somados).
+- **Anéis concêntricos independentes**: anel externo = janela mais curta (5H), interno = semanal (7D); janela única = um
+  anel só. Cada anel tem cor própria, pelos limites existentes (>50% verde, 21–50% âmbar, ≤20% vermelho). Os rótulos
+  "5H" e "7D" vêm dos dados coletados, nada é presumido.
+- **Percentuais grandes e em negrito**: 36 px com até 4 provedores, 31 px com 5.
+- **Renovação em 16 px**, alinhada à direita, de alto contraste (ex.: `5H 1h22m · 7D 6d 2h`); sem horário de reset, a
+  contagem é omitida em vez de inventada.
+- **Layout 1–5**: 1 provedor fica centralizado (largura máxima 460 px); 2 a 5 dividem a largura em linha única centralizada
+  (5 cartões = 236×134 px).
+- **Dado vencido ou ausente**: janela vencida ou sem sucesso há mais de 240 s mostra "—" e "desatualizado", **nunca o
+  percentual antigo**; sem coleta: anel tracejado, "—" e "indisponível". As regras de validade são as de antes.
+- **Mais de 5 provedores**: contingência de chips compactos em duas linhas, sem omitir ninguém (hoje inalcançável com as
+  integrações existentes).
+- **Ordem**: a da vista (alfabética pelo nome do provedor).
+- **Testes**: `tests/test_echo_provider_usage.py` (novo) e atualizações em `test_echo_mascots.py`, `test_echo_cp011.py`,
+  `test_echo_agy_usage.py`, `test_echo_codex_usage.py`; `tests/render_cp015.py` gera capturas sintéticas. O instalador copia
+  `echo_provider_usage.py` (teste de regressão em `test_echo_installer.py`).
+- **Limites conhecidos**: a legibilidade a ~3 palmos na TURZX física é aceite humano, ainda não medido por testes.

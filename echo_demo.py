@@ -328,88 +328,12 @@ def usage_color(percent: int):
     return eo_.GREEN if percent > 50 else eo_.GOLD_RING if percent > 20 else USAGE_RED
 
 
-def _usage_bar(d, x: int, y: int, w: int, h: int, percent: int) -> None:
-    import echo_orbit as eo_
-    d.rounded_rectangle((x, y, x + w - 1, y + h - 1), radius=min(3, h // 2), fill=eo_.SOLID)
-    if percent > 0:
-        filled = max(4, round(w * percent / 100))
-        d.rounded_rectangle((x, y, x + filled - 1, y + h - 1), radius=min(3, h // 2, filled // 2), fill=usage_color(percent))
-
-
-def _usage_detail(d, card: eg.Card, font, width: int) -> str:
-    """Janela e tempo até o reset no texto mais completo que cabe inteiro; vazio se nada couber (nunca corta)."""
-    if card.countdown:
-        options = ("%s · reset %s" % (card.window, card.countdown), "%s · %s" % (card.window, card.countdown), card.countdown)
-    else:
-        options = (card.window,)
-    return next((t for t in options if d.textlength(t, font=font) <= width), "")
-
-
-def draw_usage_card(img, box, mode: str, name: str, card: eg.Card) -> None:
-    """Redesenha o cartão do provedor no retângulo que o rodapé já reservou (mesmo tamanho e fundo)."""
-    import echo_orbit as eo_
-    d = _Pen(ImageDraw.Draw(img))
-    b = box
-    d.rounded_rectangle((b.x, b.y, b.x + b.w - 1, b.y + b.h - 1), radius=8, fill=eo_.PANEL)
-    ok = card.state == "ok"
-    if mode == "wide":
-        bold = _font_bold(18)
-        value = "%d%%" % card.percent if ok else ""
-        vw = int(d.textlength(value, font=bold))
-        d.text((b.x + 14, b.y + 11), _fit(d, name, bold, b.w - 36 - vw), font=bold, fill=eo_.TEXT)
-        if ok:
-            d.text((b.x + b.w - 14 - vw, b.y + 11), value, font=bold, fill=usage_color(card.percent))
-            _usage_bar(d, b.x + 14, b.y + 40, b.w - 28, 6, card.percent)
-            d.text((b.x + 14, b.y + 52), _usage_detail(d, card, _font(13), b.w - 28), font=_font(13), fill=eo_.MUTED)
-        else:
-            label, colour = ("desatualizado", eo_.MUTED) if card.state == "stale" else ("consumo indisponível", eo_.FAINT)
-            d.ellipse((b.x + 14, b.y + 44, b.x + 22, b.y + 52), outline=eo_.FAINT, width=1)
-            d.text((b.x + 30, b.y + 39), label, font=_font(14), fill=colour)
-        return
-    size = 15 if b.h >= 39 else 13
-    bold = _font_bold(size)
-    if ok:
-        value, font, colour = "%d%%" % card.percent, bold, usage_color(card.percent)
-    else:
-        value, font = ("desat.", _font(size)) if card.state == "stale" else ("—", _font(size))
-        colour = eo_.MUTED if card.state == "stale" else eo_.FAINT
-    vw = int(d.textlength(value, font=font))
-    two_lines = ok and b.h >= 39                    # sem barra: nome centrado, como os demais cartões
-    y = b.y + (8 if b.h >= 50 else 5) if two_lines else b.y + (b.h - size) // 2 - 1
-    d.text((b.x + 12, y), _fit(d, name, bold, b.w - 36 - vw), font=bold, fill=eo_.TEXT)
-    d.text((b.x + b.w - 12 - vw, y), value, font=font, fill=colour)
-    if not two_lines:
-        return
-    if b.h >= 50:                                   # uma linha de cartões: barra e detalhe embaixo
-        _usage_bar(d, b.x + 12, b.y + 31, b.w - 24, 4, card.percent)
-        d.text((b.x + 12, b.y + 39), _usage_detail(d, card, _font(12), b.w - 24), font=_font(12), fill=eo_.MUTED)
-    else:                                           # duas linhas de cartões: detalhe curto ao lado da barra
-        small = _font(11)
-        detail = _usage_detail(d, card, small, b.w - 24 - 8 - 56)
-        tw = int(d.textlength(detail, font=small))
-        bar_w = b.w - 24 - (tw + 8 if detail else 0)
-        _usage_bar(d, b.x + 12, b.y + 29, bar_w, 4, card.percent)
-        if detail:
-            d.text((b.x + b.w - 12 - tw, b.y + 24), detail, font=small, fill=eo_.MUTED)
-
-
 def render_mascot_view(view: View, mascots: List, geom, now: float):
     """Quadro 1280x720 com um Mascotinho por membro (mesma ordem de `view.members`) em `now` (relógio monotônico).
     Composição orbital (echo_orbit) quando couber; senão a grade legível, sem omitir ninguém."""
     if geom.layout == "orbit":
         import echo_orbit
-        img = echo_orbit.render(view, mascots, geom, now)
-        if (view.usage is not None or view.agy) and geom.footer and not view.banner:
-            slots = em.provider_slots(len(view.providers), geom.footer)
-            name = PROVIDER_NAMES["grok"]
-            if view.usage is not None and name in view.providers:
-                box, mode = slots[view.providers.index(name)]
-                draw_usage_card(img, box, mode, name, view.usage)
-            for entry in view.agy:
-                if entry.slot in view.providers:
-                    box, mode = slots[view.providers.index(entry.slot)]
-                    draw_usage_card(img, box, mode, entry.title, entry.card)
-        return img
+        return echo_orbit.render(view, mascots, geom, now)
     img, d = _canvas(view)
     if view.banner:   # faixa reservada (a geometria já a considera): os mascotes não mudam de lugar
         d.rectangle((0, 100, W, 142), fill=RED)

@@ -20,6 +20,7 @@ import echo_demo as ed  # noqa: E402
 import echo_grok_usage as eg  # noqa: E402
 import echo_mascots as em  # noqa: E402
 import echo_orbit  # noqa: E402
+import echo_provider_usage as pu  # noqa: E402
 from test_echo_grok_usage import Clock, FakeStop  # noqa: E402
 from test_echo_mascots import Spy, members_of  # noqa: E402
 from PIL import Image, ImageChops  # noqa: E402
@@ -564,59 +565,59 @@ class Footer(unittest.TestCase):
         mascots, geom = em.build(["id%02d" % i for i in range(len(view.members))], "id00")
         return ed.render_mascot_view(view, mascots, geom, 1.0)
 
-    def test_every_footer_size_up_to_the_worst_case_draws_codex_cards_inside_their_slots_without_overlap(self):
-        seen = set()
-        for extra in (0, 1, 2, 4, 5, 6, 8):
+    def test_every_footer_size_draws_one_merged_codex_card_inside_its_slot_without_overlap(self):
+        for extra in (0, 1):                                                        # 4 e 5 provedores (o máximo conhecido)
             names = tuple("Aa%02d" % i for i in range(extra)) + ("Claude",)
             view = self.view(ea.UsageSet(self.GROK, self.AGY, self.CODEX), names)
-            n = len(view.providers)
-            seen.add(n)
-            slots = em.provider_slots(n)
-            for entry in view.agy:
-                box, mode = slots[view.providers.index(entry.slot)]
-                img = Image.new("RGB", (1280, 720), echo_orbit.BG)
-                with Spy() as spy:
-                    ed.draw_usage_card(img, box, mode, entry.title, entry.card)
-                texts = [(t, b) for t, b in spy.items if t]
-                shown = [t for t, _ in texts]
-                self.assertTrue(any(t.startswith(entry.title[:5]) for t in shown), (n, shown))
-                self.assertIn("%d%%" % entry.card.percent, shown)
-                for i, (t, b) in enumerate(texts):
-                    self.assertTrue(box.x <= b[0] and b[2] <= box.x + box.w and box.y <= b[1] and b[3] <= box.y + box.h,
-                                    (n, t, b, box))
-                    for u, c in texts[i + 1:]:
-                        self.assertFalse(b[0] < c[2] and c[0] < b[2] and b[1] < c[3] and c[1] < b[3], (n, t, u))
-        self.assertIn(11, seen)                                         # 1 Grok + 4 cartões + 6 outros: o pior caso previsto
+            cards = pu.cards_for(view)
+            n = len(cards)
+            self.assertEqual(n, extra + 4, extra)                                   # Antigravity, Claude, Codex, Grok + extras
+            self.assertEqual(sum(1 for c in cards if c.name == "Codex"), 1)         # uma vez, não uma por janela
+            slot = em.provider_slots(n)[[c.name for c in cards].index("Codex")]
+            with Spy() as spy:
+                self.render(view)
+            texts = [(t, b) for t, b in spy.items if t and slot.x <= b[0] and b[2] <= slot.x + slot.w and slot.y <= b[1] and b[3] <= slot.y + slot.h]
+            shown = [t for t, _ in texts]
+            self.assertIn("Codex", shown)
+            self.assertIn("72%", shown)
+            self.assertIn("40%", shown)
+            for i, (t, b) in enumerate(texts):
+                self.assertNotIn("...", t)
+                for u, c in texts[i + 1:]:
+                    self.assertFalse(b[0] < c[2] and c[0] < b[2] and b[1] < c[3] and c[1] < b[3], (n, t, u))
 
-    def test_footer_height_is_fixed_and_only_provider_slots_change(self):
+    def test_footer_height_is_fixed_and_only_provider_cards_change(self):
         members = members_of(6)
         mascots, geom = em.build([m[0] for m in members], "id00")
-        for names in (("Claude",), ("Claude", "OpenCode", "Aa", "Bb")):
+        for names in (("Claude",), ("Claude", "OpenCode")):
             view = ed.build_view("Echo", "id00", members, {"id00": "codex"}, providers=names,
                                  usage=ea.UsageSet(self.GROK, self.AGY, self.CODEX))
             plain = ed.build_view("Echo", "id00", members, {"id00": "codex"}, providers=view.providers)
             diff = ImageChops.difference(ed.render_mascot_view(view, mascots, geom, 1.0),
                                          ed.render_mascot_view(plain, mascots, geom, 1.0)).getbbox()
-            slots = em.provider_slots(len(view.providers))
-            lo, hi = min(b.y for b, _ in slots), max(b.y + b.h for b, _ in slots)
+            slots = em.provider_slots(len(pu.cards_for(view)))
+            lo, hi = min(b.y for b in slots), max(b.y + b.h for b in slots)
             self.assertIsNotNone(diff)
             self.assertTrue(lo <= diff[1] and diff[3] <= hi, (diff, lo, hi))
             self.assertLessEqual(hi, em.FOOTER.y + em.FOOTER.h)
 
-    def crop_of(self, img, view, slot):
-        box, _ = em.provider_slots(len(view.providers))[view.providers.index(slot)]
+    def crop_of(self, img, view, name):
+        names = [c.name for c in pu.cards_for(view)]
+        box = em.provider_slots(len(names))[names.index(name)]
         return img.crop((box.x, box.y, box.x + box.w, box.y + box.h))
 
-    def test_grok_and_antigravity_card_pixels_are_identical_with_and_without_codex(self):
+    def test_other_provider_cards_are_identical_with_and_without_codex_data(self):
         members = members_of(6)
         mascots, geom = em.build([m[0] for m in members], "id00")
-        names = ("Claude", "OpenCode")
+        names = ("Claude", "OpenCode", "Codex")
         both = ed.build_view("Echo", "id00", members, {"id00": "claude"}, providers=names, usage=ea.UsageSet(self.GROK, self.AGY, self.CODEX))
-        ref = ed.build_view("Echo", "id00", members, {"id00": "claude"}, providers=both.providers,
-                            usage=ea.UsageSet(self.GROK, self.AGY))
+        ref = ed.build_view("Echo", "id00", members, {"id00": "claude"}, providers=names,
+                            usage=ea.UsageSet(self.GROK, self.AGY, ec.cards_of(None, 0, 0)))
+        self.assertEqual([c.name for c in pu.cards_for(both)], [c.name for c in pu.cards_for(ref)])
         a, b = ed.render_mascot_view(both, mascots, geom, 1.0), ed.render_mascot_view(ref, mascots, geom, 1.0)
-        for slot in ("Grok", "Antigravity 5h", "Antigravity semanal", "Claude", "OpenCode"):
-            self.assertIsNone(ImageChops.difference(self.crop_of(a, both, slot), self.crop_of(b, both, slot)).getbbox(), slot)
+        for name in ("Grok", "Antigravity", "Claude", "OpenCode"):
+            self.assertIsNone(ImageChops.difference(self.crop_of(a, both, name), self.crop_of(b, both, name)).getbbox(), name)
+        self.assertIsNotNone(ImageChops.difference(self.crop_of(a, both, "Codex"), self.crop_of(b, both, "Codex")).getbbox())
 
     def test_codex_scope_is_labelled_and_never_shown_as_a_total(self):
         view = self.view(ea.UsageSet(None, (), self.CODEX), ("Claude", "Codex"))
@@ -626,7 +627,7 @@ class Footer(unittest.TestCase):
         self.assertIn("72%", shown)
         self.assertIn("40%", shown)
         self.assertTrue(any("Codex" in t for t in shown))
-        self.assertTrue(any("5h" in t for t in shown) and any("semanal" in t for t in shown))
+        self.assertTrue("5H" in shown and "7D" in shown)
         self.assertFalse(any("total" in t.lower() for t in shown))
         self.assertFalse(any(SECRET in t for t in shown))
 

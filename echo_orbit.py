@@ -3,7 +3,7 @@
 Mascotinhos livres sobre o fundo, sem cartões: o líder no eixo central, os demais em órbita, anel individual por agente
 (verde em WORKING, cinza em UNKNOWN), nome e estado abaixo. As órbitas são decorativas e fixas. Por cima fica uma camada
 DINÂMICA de ligações entre agentes: só existe quando `view.links` traz evidência real (a fonte atual de leitura não traz
-nenhuma; o desenho está pronto e fica vazio até haver evidência). Rodapé de provedores adaptável, sem consumo fictício.
+nenhuma; o desenho está pronto e fica vazio até haver evidência). Rodapé Provider Usage (CP 015) adaptável, sem consumo fictício.
 
 Desenho em 1x e `mascot.layer(now)` nativo; só anéis, órbitas e ligações usam supersampling local (não são avatares).
 """
@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw
 
 import echo_demo as ed
 import echo_mascots as em
+import echo_provider_usage as pu
 
 W, H = ed.W, ed.H
 BG, PANEL = (9, 11, 18), (23, 26, 37)
@@ -26,8 +27,8 @@ GOLD_RING, ALERT, DIM_RING = (245, 183, 49), (190, 45, 45), (78, 80, 92)
 UNKNOWN_RING, UNKNOWN_TEXT, UNKNOWN_RING_A = (148, 150, 164), (170, 172, 184), 200
 SS = 4
 MAX_LINKS = 4                       # conexões simultâneas desenhadas (legibilidade)
-ORBIT_CY = 312                      # centro e semieixos da órbita (escala +10%)
-ORBIT_OUTER, ORBIT_INNER = (560, 122), (344, 76)
+ORBIT_CY = 286                      # centro e semieixos da órbita (escala +10%)
+ORBIT_OUTER, ORBIT_INNER = (560, 102), (344, 62)
 BAR = (24, 54, 40)                  # faixa do canal: x, y, altura
 RING_W, LINK_MAIN_W, LINK_GLOW_W = 2, 2.2, 7.0
 NAME_PT = (21, 15)                  # nome do agente: maior e menor corpo
@@ -110,7 +111,7 @@ def _short(d, member) -> str:
 
 # ---------------------------------------------------------------- ligações (camada dinâmica; só com evidência)
 LINK_CLEAR = 12        # folga entre o traço (halo + pulso) e anéis/textos de terceiros
-LINK_Y = (100, 536)    # faixa vertical livre para o traço (abaixo da faixa do canal, acima da faixa de comunicação)
+LINK_Y = (100, em.AREA_BOTTOM)    # faixa vertical livre para o traço (abaixo da faixa do canal, acima da faixa de comunicação)
 _BEND = (0.0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.7, -1.7, 2.2, -2.2)   # saídas do anel, em rad, a partir da direção direta
 
 
@@ -218,31 +219,7 @@ def _draw_link(img, pts, directed: bool, now: float, k: int) -> None:
     img.paste(small, (x0, y0), small)
 
 
-# ---------------------------------------------------------------- rodapé de provedores
-def _footer(d, view, geom) -> None:
-    box = geom.footer
-    _spaced(d, box.x, box.y - 20, "PROVIDER USAGE", ed._font_bold(12), FAINT)
-    if view.banner:
-        d.text((box.x + 4, box.y + 8), "Provedores indisponíveis: fonte indisponível", font=ed._font(14), fill=FAINT)
-        return
-    slots = em.provider_slots(len(view.providers), box)
-    if not slots:
-        d.text((box.x + 4, box.y + 8), "Nenhum provedor em uso no momento", font=ed._font(14), fill=FAINT)
-        return
-    for name, (b, mode) in zip(view.providers, slots):
-        d.rounded_rectangle((b.x, b.y, b.x + b.w - 1, b.y + b.h - 1), radius=8, fill=PANEL)
-        if mode == "wide":
-            d.text((b.x + 14, b.y + 11), ed._fit(d, name, ed._font_bold(18), b.w - 28), font=ed._font_bold(18), fill=TEXT)
-            d.ellipse((b.x + 14, b.y + 44, b.x + 22, b.y + 52), outline=FAINT, width=1)
-            d.text((b.x + 30, b.y + 39), "consumo indisponível", font=ed._font(14), fill=FAINT)
-        else:
-            size = 15 if b.h >= 40 else 13
-            mark = int(d.textlength("—", font=ed._font(size)))
-            d.text((b.x + 12, b.y + (b.h - size) // 2 - 1), ed._fit(d, name, ed._font_bold(size), b.w - 36 - mark),
-                   font=ed._font_bold(size), fill=TEXT)
-            d.text((b.x + b.w - 12 - mark, b.y + (b.h - size) // 2 - 1), "—", font=ed._font(size), fill=FAINT)
-
-
+# ---------------------------------------------------------------- rodapé de provedores (CP 015: echo_provider_usage)
 # ---------------------------------------------------------------- quadro
 def render(view, mascots: List, geom, now: float):
     """Quadro 1280x720 da composição orbital (mesma ordem de `view.members`)."""
@@ -321,5 +298,5 @@ def render(view, mascots: List, geom, now: float):
             text, dot, colour = "Associação operacional · " + note, FAINT, FAINT
         d.ellipse((strip.x + 14, strip.y + (strip.h - 8) // 2, strip.x + 22, strip.y + (strip.h + 8) // 2), fill=dot)
         d.text((strip.x + 34, strip.y + (strip.h - STRIP_PT) // 2 - 1), ed._fit(d, text, font, room), font=font, fill=colour)
-    _footer(d, view, geom)
+    pu.paint(img, view, geom.footer)
     return img

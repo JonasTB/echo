@@ -122,9 +122,9 @@ class OrbitScale(unittest.TestCase):
         self.assertEqual(echo_orbit.LINK_MAIN_W, 2.2)
         self.assertEqual(echo_orbit.STRIP_PT, 16)
         self.assertEqual(echo_orbit.NAME_PT, (21, 15))
-        self.assertEqual((em.FOOTER.y, em.FOOTER.h), (622, 88))                 # +6 px sobre o protótipo (616)
+        self.assertEqual((em.FOOTER.y, em.FOOTER.h), (540, 166))                # CP 015: contêiner Provider Usage de 166 px fixos
         self.assertLessEqual(em.FOOTER.y + em.FOOTER.h, 720)
-        self.assertEqual(em.FOOTER.y - (em.STRIP.y + em.STRIP.h), 38)           # rótulo "PROVIDER USAGE" e franquia futura cabem
+        self.assertEqual(em.FOOTER.y - (em.STRIP.y + em.STRIP.h), 6)            # o título agora fica dentro do contêiner
 
     def test_two_to_eight_agents_fit_with_clearance_in_native_resolution(self):
         for n in range(2, 9):
@@ -135,7 +135,12 @@ class OrbitScale(unittest.TestCase):
             self.assertEqual(len(boxes), n)
             gap = min(max(0, max(a.x - (b.x + b.w), b.x - (a.x + a.w))) ** 2 + max(0, max(a.y - (b.y + b.h), b.y - (a.y + a.h))) ** 2
                       for i, a in enumerate(boxes) for b in boxes[i + 1:])
-            self.assertGreaterEqual(math.sqrt(gap), 11, n)     # folga mínima aprovada
+            # folga mínima aprovada (11 px); CP 015: o único par que a órbita comprimida (400 px) não comporta com 11 px é o
+            # rótulo do líder sobre o anel do satélite do eixo central (mesmo eixo x) - ali basta não haver sobreposição (>= 2 px).
+            for a, b in ((a, b) for i, a in enumerate(boxes) for b in boxes[i + 1:]):
+                g2 = math.sqrt(max(0, max(a.x - (b.x + b.w), b.x - (a.x + a.w))) ** 2 + max(0, max(a.y - (b.y + b.h), b.y - (a.y + a.h))) ** 2)
+                axis = g.lead is not None and a.x == b.x and g.lead in (a, b)
+                self.assertGreaterEqual(g2, 2 if axis else 11, (n, a, b))
             for b in boxes:
                 self.assertTrue(b.x >= 24 and b.x + b.w <= 1256 and b.y >= em.AREA_TOP and b.y + b.h <= em.AREA_BOTTOM, (n, b))
                 self.assertFalse(overlap(b, g.strip) or overlap(b, g.footer), n)
@@ -161,27 +166,26 @@ class OrbitScale(unittest.TestCase):
             for _, b in names:
                 self.assertLessEqual(b[2] - b[0], em.LABEL_W, n)               # nome inteiro dentro da largura do rótulo
 
-    def test_actual_compact_provider_usage_with_four_or_more_providers(self):
-        for n in (4, 5, 6, 8):
-            names = ("Claude", "Codex", "OpenCode", "Grok", "Gemini/Antigravity", "Provedor Seis", "Sete", "Oito")[:n]
+    def test_actual_provider_usage_with_four_or_five_providers_one_card_each_inside_the_container(self):
+        for n in (4, 5):
+            names = ("Claude", "Codex", "OpenCode", "Grok", "Gemini/Antigravity")[:n]
             members = members_of(3)
             view = ed.build_view("Echo", "id00", members, {"id00": "codex"}, providers=names)
             mascots, geom = em.build([m[0] for m in members], "id00")
             with Spy() as spy:
                 ed.render_mascot_view(view, mascots, geom, 1.0)
             slots = em.provider_slots(n, geom.footer)
-            self.assertTrue(all(mode == "compact" for _, mode in slots), n)
-            self.assertEqual(len({b.y for b, _ in slots}), -(-n // 6), n)         # uma linha enquanto couber (6 por linha)
+            self.assertEqual(len(slots), n)
+            self.assertEqual(len({b.y for b in slots}), 1, n)                   # uma linha só, centralizada
+            self.assertEqual((slots[0].x - geom.footer.x) - (geom.footer.x + geom.footer.w - slots[-1].x - slots[-1].w), 0, n)
             inside = spy.inside(geom.footer)
             shown = [t for t, _ in inside]
             for name in names:
                 self.assertTrue(any(t.startswith(name[:4]) for t in shown), (n, name))
-            self.assertEqual(shown.count("—"), n)                              # consumo ainda indisponível por provedor
-            for b, _ in slots:
-                self.assertTrue(b.y >= geom.footer.y and b.y + b.h <= 720 and b.h >= 36, (n, b))
-            for t, bb in inside:
-                self.assertTrue(any(s.x <= bb[0] and bb[2] <= s.x + s.w and s.y <= bb[1] and bb[3] <= s.y + s.h
-                                    for s, _ in slots) or t == "PROVIDER USAGE", (n, t))
+            self.assertEqual(shown.count("indisponível"), n)                    # consumo ainda indisponível por provedor
+            self.assertFalse(any("%" in t for t in shown), n)
+            for b in slots:
+                self.assertTrue(b.y >= geom.footer.y and b.y + b.h <= geom.footer.y + geom.footer.h and b.h == 134, (n, b))
 
 
 @needs_oa

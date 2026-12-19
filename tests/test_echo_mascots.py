@@ -21,6 +21,7 @@ import echo_demo as ed  # noqa: E402
 import echo_grok_usage as eg  # noqa: E402
 import echo_mascots as em  # noqa: E402
 import echo_orbit  # noqa: E402
+import echo_provider_usage as pu  # noqa: E402
 import echo_observer as eo  # noqa: E402
 import echo_stream as es  # noqa: E402
 import test_echo_observer as t  # noqa: E402
@@ -240,7 +241,7 @@ class OrbitGeometry(unittest.TestCase):
                 self.assertLessEqual(g.tile_mascot[1], 2 * em.SAT_R)                    # camada e extras cabem no anel
                 self.assertLessEqual(g.lead_mascot[1], 2 * em.LEAD_R)
                 self.assertEqual((g.footer, g.strip), (em.FOOTER, em.STRIP))
-                self.assertEqual(em.FOOTER.h, 88)                                       # rodapé de altura fixa
+                self.assertEqual(em.FOOTER.h, 166)                                      # rodapé de altura fixa (CP 015)
                 self.assertFalse(overlap(g.strip, g.footer))
 
     def test_rings_are_about_15_percent_larger_than_the_approved_preview_and_text_still_fits(self):
@@ -286,26 +287,31 @@ class OrbitGeometry(unittest.TestCase):
                 g = em.geometry(5, True)
             self.assertEqual((g.layout, len(g.tiles)), ("grid", 5), name)
 
-    def test_provider_slots_adapt_to_the_count_in_a_fixed_footer_without_omitting_any(self):
+    def test_provider_slots_one_card_per_provider_centred_in_the_fixed_166px_container(self):
         f = em.FOOTER
-        for n in (0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 20):
-            slots = em.provider_slots(n)
-            self.assertEqual(len(slots), n)
-            boxes = [b for b, _ in slots]
+        self.assertEqual(em.provider_slots(0), [])
+        widths = {}
+        for n in (1, 2, 3, 4, 5):
+            boxes = em.provider_slots(n)
+            self.assertEqual(len(boxes), n)
+            self.assertEqual(len({(b.y, b.h, b.w) for b in boxes}), 1, n)                # uma linha, cartões iguais
             for b in boxes:
                 self.assertTrue(f.x <= b.x and b.x + b.w <= f.x + f.w and f.y <= b.y and b.y + b.h <= f.y + f.h, (n, b))
-                self.assertGreaterEqual(b.h, 20)
+                self.assertEqual(b.h, 134)
+                self.assertLessEqual(b.w, em.CARD_MAX_W)
+            for a, c in zip(boxes, boxes[1:]):
+                self.assertEqual(c.x - (a.x + a.w), em.CARD_GAP, n)
+            self.assertEqual(boxes[0].x - f.x, f.x + f.w - boxes[-1].x - boxes[-1].w, n)   # centralizado (1 = centro exato)
+            widths[n] = boxes[0].w
+        self.assertEqual(em.provider_slots(1)[0].x + em.provider_slots(1)[0].w // 2, 640)
+        self.assertEqual(list(widths.values()), sorted(widths.values(), reverse=True))    # mais provedores, cartões mais estreitos
+        self.assertEqual(widths[5], 236)
+        for n in (6, 7, 8, 12):                                                           # fallback inalcançável com os 5 provedores conhecidos
+            boxes = em.provider_slots(n)
+            self.assertEqual(len(boxes), n)
             for i, a in enumerate(boxes):
-                self.assertFalse(any(overlap(a, c) for c in boxes[i + 1:]), n)
-            if n:
-                rows = len({b.y for b in boxes})
-                self.assertEqual(rows, min(em.MAX_PROVIDER_ROWS, max(1, math.ceil(n / 6))), n)   # uma linha enquanto couber
-                self.assertTrue(all(m == ("wide" if n <= 3 else "compact") for _, m in slots))
-                if n <= 3:
-                    self.assertTrue(all(b.w <= 392 for b in boxes))
-                else:
-                    if n <= 6 * em.MAX_PROVIDER_ROWS:                                      # acima disso (rodapé de 88 px) os retângulos estreitam
-                        self.assertTrue(all(b.w >= em.MIN_PROVIDER_W for b in boxes), n)
+                self.assertTrue(f.x <= a.x and a.x + a.w <= f.x + f.w and f.y <= a.y and a.y + a.h <= f.y + f.h)
+                self.assertFalse(any(overlap(a, c) for c in boxes[i + 1:]))
 
     def test_provider_labels_are_deduplicated_known_only_and_stable(self):
         self.assertEqual(ed.provider_labels(["codex", "codex", "claude", "UNKNOWN", "x", "gemini/antigravity"]),
@@ -347,11 +353,12 @@ class Spy:
 
     def __enter__(self):
         self.items = []
+        pu._panel.cache_clear()                      # CP 015: o painel é cacheado; limpa para o espião ver os textos
         real = ImageDraw.ImageDraw.text
 
         def spy(draw, xy, text, *a, **kw):
             font = kw.get("font")
-            self.items.append((text, draw.textbbox(xy, text, font=font)))
+            self.items.append((text, draw.textbbox(xy, text, font=font, anchor=kw.get("anchor"))))
             return real(draw, xy, text, *a, **kw)
         self._patch = mock.patch.object(ImageDraw.ImageDraw, "text", spy)
         self._patch.start()
@@ -595,11 +602,11 @@ class ConstellationRender(unittest.TestCase):
         self.assertEqual(view.providers, ("Claude", "Codex"))
         foot = [t for t, b in spy.items if b[1] >= em.FOOTER.y - 30]
         self.assertEqual((foot.count("Claude"), foot.count("Codex")), (1, 1))
-        self.assertEqual(foot.count("consumo indisponível"), 2)                         # provedor conhecido sem dados: marcador
-        self.assertIn("PROVIDER", "".join(foot))                                        # título (desenhado letra a letra)
-        self.assertFalse(any(ch.isdigit() or ch in "%$€" for t in foot for ch in t))     # nada de consumo, janela 5h/7d ou moeda
-        self.assertNotIn("5h", foot)
-        self.assertNotIn("7d", foot)
+        self.assertEqual(foot.count("indisponível"), 2)                                 # provedor conhecido sem dados: marcador
+        self.assertIn("PROVIDER USAGE · FRANQUIA RESTANTE", foot)
+        self.assertFalse(any(ch.isdigit() or ch in "%$€" for t in foot for ch in t))     # nada de consumo, janela 5H/7D ou moeda
+        self.assertNotIn("5H", foot)
+        self.assertNotIn("7D", foot)
 
     def test_footer_fits_every_provider_count_inside_its_slots_with_the_fixed_height(self):
         names = ["Prov%02d" % i for i in range(20)]
@@ -611,7 +618,7 @@ class ConstellationRender(unittest.TestCase):
                 img = ed.render_mascot_view(view, mascots, geom, 1.0)
             slots = em.provider_slots(n)
             foot = [(t, b) for t, b in spy.items if b[1] >= em.FOOTER.y - 2]
-            for name, (slot, _) in zip(names, slots):
+            for name, slot in zip(names, slots):
                 hit = [b for t, b in foot if t == name]
                 self.assertEqual(len(hit), 1, (n, name))
                 b = hit[0]
@@ -1069,16 +1076,21 @@ class Cli(unittest.TestCase):
 
 @needs_oa
 class GrokCard(unittest.TestCase):
-    """CP 013: cartão da franquia do Grok no rodapé fixo. Dados SINTÉTICOS."""
+    """CP 013/015: cartão da franquia do Grok no painel Provider Usage (anel único + percentual). Dados SINTÉTICOS."""
     OK = eg.Card("ok", 72, "semanal", "2d 4h")
-    OTHERS = ["Aa%02d" % i for i in range(20)]          # ordenam antes de "Grok"
+    OTHERS = ["Aa%02d" % i for i in range(4)]          # ordenam antes de "Grok"
 
-    def draw(self, card, n=1, index=0):
-        box, mode = em.provider_slots(n)[index]
+    def view(self, card, n=1):
+        names = tuple(self.OTHERS[:n - 1]) + ("Grok",)
+        return ed.build_view("Echo", "id00", members_of(3), {"id00": "codex"}, providers=names, usage=card)
+
+    def draw(self, card, n=1):
+        view = self.view(card, n)
+        box = em.provider_slots(len(view.providers))[view.providers.index("Grok")]
         img = Image.new("RGB", (1280, 720), echo_orbit.BG)
         with Spy() as spy:
-            ed.draw_usage_card(img, box, mode, "Grok", card)
-        return img, box, mode, spy.items
+            pu.paint(img, view, em.FOOTER)
+        return img, box, spy.items
 
     def pixels(self, img, box, colour):
         return sum(1 for p in img.crop((box.x, box.y, box.x + box.w, box.y + box.h)).getdata() if p == colour)
@@ -1087,48 +1099,46 @@ class GrokCard(unittest.TestCase):
         for pct, colour in ((100, echo_orbit.GREEN), (51, echo_orbit.GREEN), (50, echo_orbit.GOLD_RING),
                             (21, echo_orbit.GOLD_RING), (20, ed.USAGE_RED), (0, ed.USAGE_RED)):
             self.assertEqual(ed.usage_color(pct), colour, pct)
-            img, box, _, texts = self.draw(eg.Card("ok", pct, "semanal", ""))
+            img, box, texts = self.draw(eg.Card("ok", pct, "semanal", ""))
             self.assertIn("%d%%" % pct, [t for t, _ in texts])
-            filled = self.pixels(img, em.Box(box.x + 14, box.y + 40, box.w - 28, 6), colour)
-            self.assertEqual(filled > 0, pct > 0, pct)                      # 0%: só a trilha vazia
-            self.assertGreater(self.pixels(img, box, echo_orbit.PANEL), box.w * box.h // 2)   # fundo nunca é alerta
+            self.assertEqual(self.pixels(img, box, colour) > 0, pct > 0, pct)              # 0%: só a trilha vazia
+            for other in (echo_orbit.GREEN, echo_orbit.GOLD_RING, ed.USAGE_RED):
+                if other != colour:
+                    self.assertEqual(self.pixels(img, box, other), 0, (pct, other))         # um anel, uma cor
             self.assertEqual(self.pixels(img, box, echo_orbit.ALERT), 0)
 
-    def test_every_state_and_size_fits_its_slot_without_clipping_or_overlap(self):
+    def test_every_state_and_size_fits_its_card_without_clipping_or_overlap(self):
         cards = (self.OK, eg.Card("ok", 100, "mensal", "30d 23h"), eg.Card("ok", 1, "semanal", ""), eg.STALE, eg.UNAVAILABLE)
-        for n in (1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 18):
+        for n in (1, 2, 3, 4, 5):
             for card in cards:
-                img, box, mode, texts = self.draw(card, n, n - 1)
-                shown = [t for t, _ in texts if t]
+                img, box, texts = self.draw(card, n)
+                texts = [(t, b) for t, b in texts if t and box.x <= b[0] <= box.x + box.w and box.y <= b[1] <= box.y + box.h]
+                shown = [t for t, _ in texts]
                 self.assertIn("Grok", shown, (n, card))
                 for i, (t, b) in enumerate(texts):
-                    if not t:
-                        continue
                     self.assertTrue(box.x <= b[0] and b[2] <= box.x + box.w and box.y <= b[1] and b[3] <= box.y + box.h,
                                     (n, card, t, b, box))
                     self.assertNotIn("...", t)
                     for u, c in texts[i + 1:]:
-                        if u:
-                            self.assertFalse(b[0] < c[2] and c[0] < b[2] and b[1] < c[3] and c[1] < b[3], (n, card, t, u))
+                        self.assertFalse(b[0] < c[2] and c[0] < b[2] and b[1] < c[3] and c[1] < b[3], (n, card, t, u))
                 if card.state == "ok":
                     self.assertIn("%d%%" % card.percent, shown)
-                    if card.countdown and box.h >= 39:
-                        self.assertTrue(any(card.countdown in t for t in shown), (n, card, shown))
+                    self.assertIn(pu.LABELS[card.window], shown)
                 else:
-                    self.assertFalse(any("%" in t or "reset" in t for t in shown), (n, card))
-                    self.assertEqual(self.pixels(img, box, echo_orbit.SOLID), 0)      # sem barra
+                    self.assertFalse(any("%" in t for t in shown), (n, card))             # nunca um percentual sem dado válido
 
     def test_neutral_labels(self):
-        for n, stale, gone in ((1, "desatualizado", "consumo indisponível"), (8, "desat.", "—")):
-            self.assertIn(stale, [t for t, _ in self.draw(eg.STALE, n)[3]])
-            self.assertIn(gone, [t for t, _ in self.draw(eg.UNAVAILABLE, n)[3]])
+        for n, stale in ((1, "desatualizado"), (5, "desatualizado")):
+            self.assertIn(stale, [t for t, _ in self.draw(eg.STALE, n)[2]])
+            self.assertIn("indisponível", [t for t, _ in self.draw(eg.UNAVAILABLE, n)[2]])
 
-    def test_wide_card_shows_window_and_reset_and_a_minimum_visible_bar(self):
-        self.assertIn("semanal · reset 2d 4h", [t for t, _ in self.draw(self.OK)[3]])
-        self.assertIn("mensal", [t for t, _ in self.draw(eg.Card("ok", 40, "mensal", ""))[3]])
-        img, box, _, _ = self.draw(eg.Card("ok", 1, "semanal", ""), 1)
-        row = img.crop((box.x + 14, box.y + 43, box.x + box.w - 14, box.y + 44))
-        self.assertGreaterEqual(sum(1 for p in row.getdata() if p == ed.USAGE_RED), 3)
+    def test_single_window_card_shows_window_reset_and_a_minimum_visible_ring(self):
+        shown = [t for t, _ in self.draw(self.OK)[2]]
+        self.assertIn("7D", shown)
+        self.assertIn("reset 2d 4h", shown)
+        self.assertIn("MÊS", [t for t, _ in self.draw(eg.Card("ok", 40, "mensal", ""))[2]])
+        img, box, _ = self.draw(eg.Card("ok", 1, "semanal", ""), 1)
+        self.assertGreaterEqual(self.pixels(img, box, ed.USAGE_RED), 3)                    # 1%: ainda há um traço vermelho
 
     def test_view_adds_grok_only_when_the_query_is_enabled_and_never_with_a_banner(self):
         members = members_of(3)
@@ -1142,16 +1152,16 @@ class GrokCard(unittest.TestCase):
                      ed.build_view("Echo", "id00", members, None, usage=self.OK)):
             self.assertEqual((view.providers, view.usage), ((), None))
 
-    def test_only_the_grok_slot_changes_and_the_footer_keeps_its_fixed_height(self):
+    def test_only_the_grok_card_changes_and_everything_else_keeps_its_pixels(self):
         members = members_of(6)
-        for n in (0, 2, 4, 7, 12):
+        for n in (0, 2, 4):
             names = tuple(self.OTHERS[:n]) + ("Grok",)
             view = ed.build_view("Echo", "id00", members, {"id00": "codex"}, providers=names, usage=self.OK)
             mascots, geom = em.build([m[0] for m in members], "id00")
             with_card = ed.render_mascot_view(view, mascots, geom, 1.0)
             plain = ed.render_mascot_view(ed.build_view("Echo", "id00", members, {"id00": "codex"}, providers=view.providers),
                                           mascots, geom, 1.0)
-            box, _ = em.provider_slots(len(view.providers))[view.providers.index("Grok")]
+            box = em.provider_slots(len(view.providers))[view.providers.index("Grok")]
             diff = ImageChops.difference(with_card, plain).getbbox()
             self.assertIsNotNone(diff, n)
             self.assertTrue(box.x <= diff[0] and diff[2] <= box.x + box.w and box.y <= diff[1] and diff[3] <= box.y + box.h,
