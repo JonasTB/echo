@@ -182,6 +182,27 @@ class Installer(unittest.TestCase):
         self.assertIn("mascotinhos", run.stderr)
         self.assertNotIn(str(ROOT), run.stderr)
 
+    def test_installed_tree_carries_the_echo_working_variant(self):
+        self.assertEqual(self.install().returncode, 0)
+        shipped = self.home / "app" / "anim-echo" / "trabalhando.json"
+        self.assertEqual(shipped.read_bytes(), (ROOT / "anim-echo" / "trabalhando.json").read_bytes())
+        r = subprocess.run([sys.executable, "-B", "-c", "import echo_mascots as m; print(m.OVERLAY)"],
+                           cwd=str(self.home / "app"), capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.stdout.strip(), str(self.home / "app" / "anim-echo"), r.stderr)
+        self.assertEqual(self.sh("uninstall.sh").returncode, 0)
+        self.assertFalse((self.home / "app").exists())
+
+    def test_missing_working_variant_aborts_without_touching_the_installed_version(self):
+        plist = self.installed_v1()
+        src = self.t / "sem variante"
+        shutil.copytree(ROOT, src, ignore=shutil.ignore_patterns("__pycache__", ".*", "anim-echo"))
+        r = subprocess.run(["/bin/bash", str(src / "install.sh"), "--channel-id", "canal-x", "--ombro-src", str(self.ombro),
+                            "--python", "/usr/bin/python3", "--no-pip"], env=self.env, capture_output=True, text=True, timeout=180)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("anim-echo/trabalhando.json", r.stderr)
+        self.assert_v1_active(plist)
+        self.assertEqual([c for c in self.calls() if c.startswith(("bootout", "bootstrap"))], [])
+
     def test_installed_tree_contains_every_local_module_the_runtime_imports(self):
         import ast
         self.assertEqual(self.install().returncode, 0)

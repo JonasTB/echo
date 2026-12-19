@@ -1,6 +1,7 @@
 """Testes SINTÉTICOS dos Mascotinhos no Mission Control e do pipeline animado: sem USB, sem banco real, sem rede.
 
 Os que precisam do pacote `mascotinhos` (venv isolada do Echo) são pulados onde ele não está instalado."""
+import hashlib
 import io
 import json
 import math
@@ -97,7 +98,7 @@ class Animation(unittest.TestCase):
         self.assertEqual((m.anim.estado, u), ("trabalhando", 1.0))             # sem mistura com "ocioso" (sono)
         self.assertEqual(params, em._library().parametros("trabalhando", m.phase))
         self.assertIn("trabalhando", em._library().estados())
-        self.assertEqual(em._library().get("trabalhando").olhos, "semicerrados")   # pacote vivo, não o clássico
+        self.assertEqual(em._library().get("trabalhando").olhos, "redondos")      # CP 017: variante do Echo sobre o vivo
 
     def test_equal_snapshots_do_not_restart_and_later_entry_mixes_natively_from_neutral(self):
         m = self.mascot()
@@ -119,7 +120,7 @@ class Animation(unittest.TestCase):
         self.assertLessEqual(min(p["olhaX"] for p in seen), -15)               # olhos andam pela linha, aos saltos
         self.assertGreaterEqual(max(p["olhaX"] for p in seen), 15)
         self.assertGreaterEqual(max(p["pisca"] for p in seen), 1.0)            # piscada completa
-        self.assertGreater(max(p["dy"] for p in seen) - min(p["dy"] for p in seen), 4)    # quique
+        self.assertAlmostEqual(max(p["dy"] for p in seen) - min(p["dy"] for p in seen), 4, delta=0.1)   # quique leve (CP 017)
         self.assertGreater(max(p["sy"] for p in seen) - min(p["sy"] for p in seen), 0.02)  # deformação
         frames = [m.layer(k / FPS) for k in range(int(4 * FPS))]
         self.assertGreater(len({f.tobytes() for f in frames}), 30)             # realmente animado
@@ -144,6 +145,58 @@ class Animation(unittest.TestCase):
         b.set_working(True, 50.0)
         diffs = sum(a.anim.parametros_atuais(50 + k / FPS)[0] != b.anim.parametros_atuais(50 + k / FPS)[0] for k in range(60))
         self.assertGreater(diffs, 30)
+
+
+@needs_oa
+class WorkingVariant(unittest.TestCase):
+    """CP 017: variante Entusiasmado + Curioso de `trabalhando`, carregada só pelo Echo por cima do pacote `vivo`."""
+    APPROVED_SHA256 = "a6d9f9ee507b7bb322fa45dd8f5bbd24b14cac86da1d7b37cefe79ad44015a96"
+
+    def samples(self, seconds=11.4):
+        anim = em._library().get("trabalhando")
+        return [anim.parametros(k / FPS) for k in range(int(seconds * FPS))]
+
+    def test_echo_loads_the_exact_approved_file(self):
+        data = (em.OVERLAY / "trabalhando.json").read_bytes()
+        self.assertEqual(hashlib.sha256(data).hexdigest(), self.APPROVED_SHA256)
+        self.assertEqual([p.name for p in em.OVERLAY.glob("*.json")], ["trabalhando.json"])
+        anim = em._library().get("trabalhando")
+        self.assertEqual((anim.olhos, [e[0] for e in anim.extras]), ("redondos", ["engrenagem"]))
+
+    def test_other_states_and_the_package_itself_stay_as_vivo(self):
+        stock, echo = em.oa.Biblioteca.carregar(pacote="vivo"), em._library()
+        self.assertEqual(echo.estados(), stock.estados())
+        for state in stock.estados():
+            if state == "trabalhando":
+                continue
+            self.assertEqual(echo[state].olhos, stock[state].olhos, state)
+            for k in range(0, 180, 3):
+                self.assertEqual(echo.parametros(state, k / FPS), stock.parametros(state, k / FPS), state)
+        self.assertEqual(stock["trabalhando"].olhos, "semicerrados")            # quem não pede a variante segue igual
+
+    def test_at_15_fps_looks_ahead_glances_both_sides_returns_and_blinks(self):
+        seen = self.samples()
+        gaze = [p["olhaX"] for p in seen]
+        self.assertAlmostEqual(min(gaze), -16, delta=0.2)
+        self.assertAlmostEqual(max(gaze), 16, delta=0.2)
+        self.assertGreater(sum(abs(x) < 0.5 for x in gaze) / len(gaze), 0.5)    # normalmente de frente
+        self.assertLess(max(abs(a - b) for a, b in zip(gaze, gaze[1:])), 3)     # sem saltos: ida e volta suaves
+        self.assertEqual({p["olhaY"] for p in seen}, {2})
+        closed = [p["pisca"] >= 1 for p in self.samples(34.08)]                 # ciclos de 4,8 s e 7,1 s
+        starts = [k for k, c in enumerate(closed) if c and not closed[k - 1]]
+        gaps = {round((b - a) / FPS, 1) for a, b in zip(starts, starts[1:])}
+        self.assertGreater(len(gaps), 2, gaps)                                  # intervalos variados
+
+    def test_all_shapes_at_both_orbit_sizes_animate_without_clipping(self):
+        for shape in em.shape_ids():
+            for size in (em.mascot_size(em.LEAD_MASCOT_H), em.mascot_size(em.SAT_MASCOT_H)):
+                mascot = em.Mascot(shape, em._color(shape, 0), size, 1.0)
+                mascot.set_working(True, 0.0)
+                frames = [mascot.layer(k / 5) for k in range(57)]
+                for frame in frames:
+                    left, top, right, bottom = frame.getbbox()
+                    self.assertTrue(left > 0 and top > 0 and right < size[0] and bottom < size[1], (shape, size))
+                self.assertGreater(len({f.tobytes() for f in frames}), 20, (shape, size))
 
 
 @needs_oa

@@ -143,6 +143,10 @@ distintas; acima disso as formas se repetem de modo equilibrado, com outro matiz
 (pose NEUTRO, sem extras, cor atenuada). Retratos iguais não reiniciam a animação. Fonte indisponível oculta a
 atividade antiga.
 
+**CP 017, expressão de trabalho (Entusiasmado + Curioso):** só o Echo carrega `anim-echo/trabalhando.json` por cima do
+pacote `vivo` (olhos redondos com brilho, olhar à frente com espiadas suaves para os lados, piscadas, corpo leve e
+engrenagem). Os demais estados e outros usuários do pacote não mudam; o instalador copia a pasta.
+
 Composição (Mission Control Orbital): sem cartões individuais. O líder comprovado fica no eixo central, com anel
 dourado e selo "LÍDER"; os demais (até 7) ficam em órbitas elípticas discretas, cada um com anel próprio e nome e
 estado abaixo. As elipses são só estrutura fixa, nunca conexões. Camada dinâmica de ligações: linhas finas com

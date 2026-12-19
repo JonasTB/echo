@@ -1,0 +1,60 @@
+{
+  "formato": "mascotinhos/animacao",
+  "versao": 1,
+  "estado": "trabalhando",
+  "ordem": 2,
+  "descricao": "Trabalhando, variante Echo Entusiasmado + Curioso: olhos redondos com brilho, olhar à frente, espiadas ocasionais para os lados e volta ao centro, piscadas em ritmos diferentes, corpo leve e engrenagem. Sem boca e sem a leitura de pálpebras baixas.",
+  "olhos": "redondos",
+  "campos": {
+    "kL": 1.12,
+    "kW": 1.02,
+    "olhoAng": 0,
+    "olhaY": 2,
+    "dy": {"quique": {"periodo": 2.8, "amp": -4}},
+    "sy": {"quique": {"periodo": 2.8, "medida": "amasso", "amp": -0.025, "base": 1}},
+    "rot": {"onda": {"periodo": 5.2, "amp": 1.2}}
+  },
+  "trilhas": [
+    {
+      "nome": "espiada esquerda",
+      "ciclo": 11.4,
+      "fases": [
+        {"de": 3.1, "dur": 0.7, "nota": "olha para a esquerda",
+         "olhaX": {"rampa": {"de": 0, "para": -16, "curva": "suave"}}},
+        {"de": 3.8, "dur": 0.8, "nota": "segura o olhar",
+         "olhaX": -16},
+        {"de": 4.6, "dur": 0.9, "nota": "volta ao centro",
+         "olhaX": {"rampa": {"de": -16, "para": 0, "curva": "suave"}}}
+      ]
+    },
+    {
+      "nome": "espiada direita",
+      "ciclo": 11.4,
+      "fases": [
+        {"de": 7.6, "dur": 0.7, "nota": "olha para a direita",
+         "olhaX": {"rampa": {"de": 0, "para": 16, "curva": "suave"}}},
+        {"de": 8.3, "dur": 0.8, "nota": "segura o olhar",
+         "olhaX": 16},
+        {"de": 9.1, "dur": 0.9, "nota": "volta ao centro",
+         "olhaX": {"rampa": {"de": 16, "para": 0, "curva": "suave"}}}
+      ]
+    },
+    {
+      "nome": "piscada curta",
+      "ciclo": 4.8,
+      "fases": [
+        {"de": 4.35, "dur": 0.16, "pisca": 1}
+      ]
+    },
+    {
+      "nome": "piscada espaçada",
+      "ciclo": 7.1,
+      "fases": [
+        {"de": 2.2, "dur": 0.16, "pisca": 1}
+      ]
+    }
+  ],
+  "extras": [
+    {"tipo": "engrenagem", "periodo": 3.7, "ancora": "topo-dir", "dx": -14, "dy": -40, "tamanho": 1.6}
+  ]
+}

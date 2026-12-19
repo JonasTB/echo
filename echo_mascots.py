@@ -1,6 +1,7 @@
 """Echo: Mascotinhos (pacote `mascotinhos` 0.2.0, MIT AND OFL-1.1) no Mission Control.
 
-Só usa a API pública do pacote instalado em venv isolada; nada de formas, animações ou código do pacote é copiado.
+Só usa a API pública do pacote instalado em venv isolada; formas e código do pacote não são copiados. A única animação
+própria é `anim-echo/trabalhando.json` (variante da do pacote, ver THIRD_PARTY_NOTICES.md), carregada por cima de `vivo`.
 Um `Animador` persistente por agente, pacote `vivo`, 1x (sem supersampling), cor fixa por agente e fase própria.
 `WORKING` usa a camada nativa do Animador (olhos, piscadas, deformações, extras e a mistura nativa de entrada);
 `UNKNOWN` é estático: pose NEUTRO, sem extras, cor atenuada. O estado só é mudado na transição, nunca a cada quadro,
@@ -11,6 +12,7 @@ import hashlib
 import math
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 try:
@@ -20,6 +22,7 @@ except ImportError:  # modo estático (007) segue funcionando sem o pacote
 
 RGB = Tuple[int, int, int]
 PACKAGE = "vivo"
+OVERLAY = Path(__file__).resolve().parent / "anim-echo"   # CP 017: variante de `trabalhando` só do Echo
 W, H = 1280, 720
 TOP, BOTTOM, MARGIN, GAP, LEAD_H = 148, 704, 40, 14, 200
 ASPECT = 156 / 170            # largura/altura da camada do mascote no palco do pacote
@@ -42,7 +45,7 @@ def _shapes():
 
 @lru_cache(maxsize=1)
 def _library():
-    return oa.Biblioteca.carregar(pacote=PACKAGE)
+    return oa.Biblioteca.carregar(OVERLAY, pacote=PACKAGE)
 
 
 def shape_ids() -> Tuple[str, ...]:
