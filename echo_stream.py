@@ -26,6 +26,8 @@ import echo_observer as eo
 
 WINDOW_S = 5.0
 PRESENCE_S = 2.0                     # serviço: de quanto em quanto tempo confirma que a tela ainda está no USB (quadro estático)
+DOZE_AFTER_S = 300.0                   # sem atividade observada, com a fonte saudável, até o cochilo decorativo
+DOZE_GAP_S = 5.0                       # piso do buraco entre leituras que zera a contagem (ou 3 intervalos)
 OUT_STOP, OUT_USB, OUT_SOURCE, OUT_FATAL = "stop", "usb", "source", "fatal"   # como uma sessão terminou
 
 
@@ -40,6 +42,7 @@ class Snapshot:
     links_off: bool = False          # só a etapa de associações falhou: atividade válida, sem ligações
     rev: int = 0                     # revisão visual para a captura (0 com a captura desligada)
     reload: bool = False             # serviço: a composição precisa ser lida de novo (fonte voltou ou mudou); encerra a sessão
+    doze: FrozenSet[str] = frozenset()   # cochilo decorativo (só o desenho; o estado continua UNKNOWN)
 
 
 class Latest:
@@ -63,13 +66,30 @@ class Acquirer(threading.Thread):
 
     def __init__(self, cid: str, ids: List[str], gen0, interval: float, slot: Latest, stop: threading.Event,
                  read: Optional[Callable] = None, clock: Callable[[], float] = time.monotonic,
-                 hub: Optional[ec.Hub] = None, reload: bool = False):
+                 hub: Optional[ec.Hub] = None, reload: bool = False, wall: Callable[[], float] = time.time):
         super().__init__(name="echo-acquirer", daemon=True)
         self.reload = reload
         self.cid, self.ids, self.gen0, self.interval, self.slot, self.stop_event = cid, ids, gen0, interval, slot, stop
         self.read, self.clock, self.hub = read or eo.read_channel_snapshot, clock, hub
+        self.wall = wall
         self.starts: List[float] = []     # instante (monotônico) em que cada leitura começou
         self.fails = 0
+        self._idle: Dict[str, float] = {}     # agente -> primeira leitura saudável sem atividade (só em memória)
+        self._last: Optional[Tuple[float, float]] = None      # (monotônico, parede) da leitura saudável anterior
+
+    def _doze(self, working, now: float) -> FrozenSet[str]:
+        """Quem completou DOZE_AFTER_S contínuos sem atividade observada. Buraco entre leituras zera tudo; o relógio de
+        parede entra porque o monotônico não anda enquanto o Mac dorme."""
+        wall, last, limit = self.wall(), self._last, max(DOZE_GAP_S, 3 * self.interval)
+        if last and (now - last[0] > limit or abs(wall - last[1]) > limit):
+            self._idle.clear()
+        self._last = (now, wall)
+        for aid in self.ids:
+            if aid in working:
+                self._idle.pop(aid, None)
+            else:
+                self._idle.setdefault(aid, now)
+        return frozenset(aid for aid, since in self._idle.items() if now - since >= DOZE_AFTER_S)
 
     def step(self) -> bool:
         """Uma leitura e uma publicação. False se não dá para continuar (o retrato publicado diz o código)."""
@@ -84,7 +104,8 @@ class Acquirer(threading.Thread):
                                        reload=self.reload))
             else:
                 snap = Snapshot(frozenset(working), providers=ed.provider_labels(working.values()),
-                                links=tuple((a, b, False) for a, b in pairs or ()), links_off=pairs is None)
+                                links=tuple((a, b, False) for a, b in pairs or ()), links_off=pairs is None,
+                                doze=self._doze(working, self.starts[-1]))
                 if self.hub:
                     snap = replace(snap, rev=self.hub.source_ok(_visual(snap)))
                 self.slot.put(snap)
@@ -103,6 +124,8 @@ class Acquirer(threading.Thread):
         return True
 
     def _invalidate(self) -> None:
+        self._idle.clear()                    # fonte perdida ou mudada: o repouso recomeça do zero
+        self._last = None
         if self.hub:
             self.hub.invalidate()
 
@@ -118,7 +141,7 @@ class Acquirer(threading.Thread):
 
 def _visual(snap: Snapshot):
     """O que muda o desenho: mesma comparação no laço de quadros e na validade da captura."""
-    return snap.working, snap.banner, snap.providers, snap.links, snap.links_off
+    return snap.working, snap.banner, snap.providers, snap.links, snap.links_off, snap.doze
 
 
 def _start_capture(args, err, clock):
@@ -272,7 +295,8 @@ def session(args, err, tela, comp, stop: threading.Event, clock: Callable[[], fl
             latest = usage() if usage and not snap.banner else None
             if current != applied or latest != card:   # só mudança visível: retrato ou cartão de franquia
                 for aid, mascot in zip(ids, mascots):
-                    mascot.set_working(aid in snap.working and not snap.banner, now)
+                    mascot.set_working(aid in snap.working and not snap.banner, now,
+                                       dozing=aid in snap.doze and not snap.banner)
                 view = ed.build_view(channel, lead, members, {a: "" for a in snap.working} if not snap.banner else None,
                                      snap.banner, links=snap.links, providers=snap.providers, links_off=snap.links_off,
                                      usage=latest)
@@ -280,7 +304,7 @@ def session(args, err, tela, comp, stop: threading.Event, clock: Callable[[], fl
                     metrics.change()
                 applied, card = current, latest
             # animado, estático ainda não enviado, ou (com captura) revisão nova após uma interrupção que o laço não viu
-            if any(m.working for m in mascots) or view.links or sent != (current, card) or sent_rev != snap.rev:
+            if any(m.working or m.dozing for m in mascots) or view.links or sent != (current, card) or sent_rev != snap.rev:
                 t0 = time.perf_counter()
                 img = ed.to_native(ed.render_mascot_view(view, mascots, geom, now), args.flip)
                 copy = img.copy() if hub and not snap.banner else None        # banner nunca é capturável

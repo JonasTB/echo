@@ -42,7 +42,8 @@ distribuído sob MIT AND OFL-1.1: MIT para o código e as formas derivadas do pr
 deve levar os arquivos `LICENSE`, `NOTICE` e a licença OFL-1.1 da fonte, como vêm no wheel.
 
 `anim-echo/trabalhando.json` é uma variante da animação `trabalhando` do pacote `vivo` do mascotinhos 0.2.0 (mesmo
-formato e mesma engrenagem; olhos, movimento, olhares e piscadas alterados para o Echo). Licença do original:
+formato e mesma engrenagem; olhos, movimento, olhares e piscadas alterados para o Echo). `anim-echo/ocioso.json` é a animação `ocioso` do mesmo
+pacote com um único ajuste (a fila de z começa 12 unidades de palco mais baixa). Licença do original:
 
 ```
 MIT License

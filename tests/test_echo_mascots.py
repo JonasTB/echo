@@ -169,7 +169,7 @@ class WorkingVariant(unittest.TestCase):
     def test_echo_loads_the_exact_approved_file(self):
         data = (em.OVERLAY / "trabalhando.json").read_bytes()
         self.assertEqual(hashlib.sha256(data).hexdigest(), self.APPROVED_SHA256)
-        self.assertEqual([p.name for p in em.OVERLAY.glob("*.json")], ["trabalhando.json"])
+        self.assertEqual([p.name for p in em.OVERLAY.glob("*.json")], ["ocioso.json", "trabalhando.json"])
         anim = em._library().get("trabalhando")
         self.assertEqual((anim.olhos, [e[0] for e in anim.extras]), ("redondos", ["engrenagem"]))
 
@@ -210,6 +210,132 @@ class WorkingVariant(unittest.TestCase):
 
 
 @needs_oa
+class DozeMascot(unittest.TestCase):
+    def mascot(self, ident="d-1", size=None, shape="nova"):
+        return em.Mascot(shape, (200, 120, 80), size or em.mascot_size(em.SAT_MASCOT_H), em.phase_of(ident))
+
+    def test_doze_uses_native_idle_dimmed_on_the_agent_clock_and_wakes_or_neutralizes_immediately(self):
+        m = self.mascot()
+        self.assertTrue(m.set_working(False, 10.0, dozing=True))
+        self.assertEqual((m.anim.estado, m.working, m.dozing), ("ocioso", False, True))
+        self.assertEqual(m.anim.cor, em.dim((200, 120, 80)))
+        self.assertFalse(m.set_working(False, 11.0, dozing=True))
+        _, start = m.anim.parametros_atuais(10.0)
+        params, done = m.anim.parametros_atuais(20.0)
+        self.assertEqual((start, done), (0.0, 1.0))                                  # mistura nativa de entrada
+        self.assertEqual(params, em._library().parametros("ocioso", 10.0 + m.phase))
+        self.assertTrue(m.set_working(True, 30.0, dozing=True))                      # WORKING vence o cochilo
+        self.assertEqual((m.anim.estado, m.dozing, m.anim.cor), ("trabalhando", False, (200, 120, 80)))
+        m.set_working(False, 40.0, dozing=True)
+        m.set_working(False, 50.0)
+        self.assertIs(m.layer(50.0), m._still)
+
+    def test_agents_dozing_together_keep_body_and_zzz_apart(self):
+        mascots = [self.mascot("d-%d" % i) for i in range(6)]
+        for m in mascots:
+            m.set_working(False, 0.0, dozing=True)
+        for t in (20.0, 27.3):
+            self.assertEqual(len({m.layer(t).tobytes() for m in mascots}), 6)
+
+    def test_native_breathing_one_eye_peek_and_zzz_are_preserved(self):
+        import json
+        native = em.oa.Biblioteca.carregar(pacote=em.PACKAGE).get("ocioso")
+        ours = em._library().get("ocioso")
+        for k in range(0, 1300, 7):
+            self.assertEqual(ours.parametros(k / 100), native.parametros(k / 100))
+            self.assertEqual(ours.olhos_em(k / 100), native.olhos_em(k / 100))
+        self.assertIn(("fechados", "pilulas"), {ours.olhos_em(k / 10) for k in range(126)})
+        with open(em.OVERLAY / "ocioso.json", encoding="utf-8") as handle:
+            extra, = json.load(handle)["extras"]
+        self.assertEqual(extra, {"tipo": "zzz", "n": 4, "periodo": 4.6, "sobe": 150, "deriva": 70,
+                                 "ancora": "topo-dir", "dx": -34, "dy": 20, "tamanho": 1.4})
+
+    def test_dozing_frames_never_touch_the_layer_border_in_any_shape_or_size(self):
+        for size in (em.mascot_size(em.LEAD_MASCOT_H), em.mascot_size(em.SAT_MASCOT_H)):
+            for shape in em.shape_ids():
+                m = self.mascot("d-clip", size, shape)
+                m.set_working(False, 0.0, dozing=True)
+                for k in range(0, 130):                                              # um ciclo de espiada e quase 3 de Zzz
+                    box = m.layer(1.0 + k / 10).getchannel("A").getbbox()
+                    self.assertTrue(box[0] > 0 and box[1] > 0 and box[2] < size[0] and box[3] < size[1], (shape, size, k))
+
+
+class DozeTimer(unittest.TestCase):
+    """Contagem na aquisição: relógios sintéticos, sem banco."""
+
+    def setUp(self):
+        import echo_stream as es
+        self.es, self.now, self.wall, self.working, self.fail, self.gen = es, 1000.0, 5000.0, {}, None, "g"
+        self.slot = es.Latest()
+        self.acq = es.Acquirer("c", ["a", "b"], "g", 1.0, self.slot, __import__("threading").Event(), read=self.read,
+                               clock=lambda: self.now, wall=lambda: self.wall)
+
+    def read(self, cid, ids):
+        if self.fail:
+            raise self.fail
+        return self.gen, dict(self.working), []
+
+    def step(self, dt=1.0, wall=None):
+        self.now += dt
+        self.wall += dt if wall is None else wall
+        self.acq.step()
+        return self.slot.get()
+
+    def run_for(self, seconds):
+        for _ in range(int(seconds)):
+            snap = self.step()
+        return snap
+
+    def test_boundary_299_stays_neutral_and_300_dozes(self):
+        self.step()
+        self.assertEqual(self.run_for(299).doze, frozenset())
+        self.assertEqual(self.step().doze, frozenset("ab"))
+
+    def test_activity_wakes_at_once_and_restarts_only_that_agent(self):
+        self.step()
+        self.run_for(300)
+        self.working = {"a": "claude"}
+        snap = self.step()
+        self.assertEqual((snap.working, snap.doze), (frozenset("a"), frozenset("b")))
+        self.working = {}
+        self.step()
+        self.assertEqual(self.run_for(299).doze, frozenset("b"))
+        self.assertEqual(self.step().doze, frozenset("ab"))
+
+    def test_source_loss_change_and_recovery_reset_the_count(self):
+        from echo_observer import SourceUnavailable
+        for breakage in ("fail", "gen"):
+            self.step()
+            self.run_for(300)
+            if breakage == "fail":
+                self.fail = SourceUnavailable()
+            else:
+                self.gen = "outra"
+            lost = self.step()
+            self.assertTrue(lost.banner)
+            self.assertEqual(lost.doze, frozenset())
+            self.fail, self.gen = None, "g"
+            self.assertEqual(self.step().doze, frozenset())
+            self.assertEqual(self.run_for(299).doze, frozenset())
+            self.assertEqual(self.step().doze, frozenset("ab"))
+
+    def test_long_gap_mac_sleep_and_wall_jump_reset_but_ordinary_jitter_does_not(self):
+        for dt, wall, keeps in ((5.0, None, True), (5.5, None, False), (1.0, 3600.0, False), (1.0, -3600.0, False)):
+            self.step()
+            self.run_for(300)
+            self.assertEqual(self.step(dt, wall).doze, frozenset("ab") if keeps else frozenset(), (dt, wall))
+            self.acq._invalidate()
+
+    def test_associations_unavailable_is_still_a_healthy_activity_read(self):
+        self.acq.read = lambda cid, ids: ("g", {}, None)
+        self.step()
+        self.assertEqual(self.run_for(300).doze, frozenset("ab"))
+
+    def test_doze_is_part_of_the_visual_change_key(self):
+        base = self.es.Snapshot(frozenset())
+        self.assertNotEqual(self.es._visual(base), self.es._visual(self.es.Snapshot(frozenset(), doze=frozenset("a"))))
+
+
 class MissionView(unittest.TestCase):
     def setUp(self):
         self.view = ed.fixture_view()
@@ -832,6 +958,43 @@ class SlowTela(FakeTela):
 
 
 @needs_oa
+class DozeSession(unittest.TestCase):
+    def test_dozing_keeps_frames_flowing_with_unknown_label_and_neutral_goodbye(self):
+        from unittest import mock
+        import argparse, io, threading
+        import echo_stream as es
+        now, frames, states = [0.0], [], []
+        stop = threading.Event()
+
+        class Screen:
+            aberta = True
+
+            def enviar_imagem(self, img):
+                frames.append(now[0])
+
+        def put_doze(self):
+            self.slot.put(es.Snapshot(frozenset(), doze=frozenset({"m1"})))
+
+        def pace(_):
+            now[0] += 1 / 15
+            if len(frames) >= 5:
+                stop.set()
+
+        real = es.ed.build_view
+
+        def spy(*a, **k):
+            view = real(*a, **k)
+            states.append(tuple(m.state for m in view.members))
+            return view
+
+        args = argparse.Namespace(fps=15, interval=1.0, flip=False, metrics=False, capture=False)
+        comp = ("canal", "m1", [("m1", "A")], ["m1"], "g", "cid")
+        with mock.patch.object(es.Acquirer, "run", put_doze), mock.patch.object(es.ed, "build_view", spy):
+            es.session(args, io.StringIO(), Screen(), comp, stop, clock=lambda: now[0], pace=pace)
+        self.assertEqual(len(frames), 6)                                    # cinco animados e a despedida
+        self.assertEqual(states[0], ("UNKNOWN",))
+
+
 class Pipeline(unittest.TestCase):
     def setUp(self):
         FakeTela.instances.clear()

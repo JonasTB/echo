@@ -147,6 +147,13 @@ atividade antiga.
 pacote `vivo` (olhos redondos com brilho, olhar à frente com espiadas suaves para os lados, piscadas, corpo leve e
 engrenagem). Os demais estados e outros usuários do pacote não mudam; o instalador copia a pasta.
 
+**CP 017-B, cochilo decorativo:** depois de 5 minutos seguidos sem atividade observada, com a fonte saudável, o
+mascote passa ao `ocioso` nativo (respiração, espiada com um olho e fila de z), em cor atenuada e com fase própria.
+É só desenho: o rótulo continua `UNKNOWN`, sem afirmar `IDLE`. Atividade nova tira o cochilo na leitura seguinte;
+fonte perdida ou mudada volta à pose neutra. A contagem vive só na memória e recomeça ao reiniciar o Echo,
+reconectar a tela, perder a fonte ou após um intervalo longo entre leituras (como o sono do Mac).
+`anim-echo/ocioso.json` só baixa um pouco a fila de z para ela não tocar o topo da camada.
+
 Composição (Mission Control Orbital): sem cartões individuais. O líder comprovado fica no eixo central, com anel
 dourado e selo "LÍDER"; os demais (até 7) ficam em órbitas elípticas discretas, cada um com anel próprio e nome e
 estado abaixo. As elipses são só estrutura fixa, nunca conexões. Camada dinâmica de ligações: linhas finas com

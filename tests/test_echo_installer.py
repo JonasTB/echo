@@ -192,6 +192,11 @@ class Installer(unittest.TestCase):
         self.assertEqual(self.sh("uninstall.sh").returncode, 0)
         self.assertFalse((self.home / "app").exists())
 
+    def test_installed_tree_carries_the_echo_doze_variant(self):
+        self.assertEqual(self.install().returncode, 0)
+        shipped = self.home / "app" / "anim-echo" / "ocioso.json"
+        self.assertEqual(shipped.read_bytes(), (ROOT / "anim-echo" / "ocioso.json").read_bytes())
+
     def test_missing_working_variant_aborts_without_touching_the_installed_version(self):
         plist = self.installed_v1()
         src = self.t / "sem variante"

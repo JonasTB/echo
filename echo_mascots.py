@@ -49,13 +49,14 @@ def _library():
 
 
 class _Phased:
-    """A mesma biblioteca para todos; `offset` só desloca o relógio de WORKING de um agente, sem mexer na mistura."""
+    """A mesma biblioteca para todos; só desloca o relógio de um agente (`offset` em WORKING, `rest` no cochilo)."""
 
-    def __init__(self, base):
-        self.base, self.offset = base, 0.0
+    def __init__(self, base, rest: float = 0.0):
+        self.base, self.offset, self.rest = base, 0.0, rest
 
     def parametros(self, state: str, t: float):
-        return self.base.parametros(state, t + self.offset if state == "trabalhando" else t)
+        shift = self.offset if state == "trabalhando" else self.rest if state == "ocioso" else 0.0
+        return self.base.parametros(state, t + shift)
 
     def __getattr__(self, name):
         return getattr(self.base, name)
@@ -240,7 +241,8 @@ def _grid(n_rest: int, has_lead: bool) -> Geometry:
 
 # ---------------------------------------------------------------- o mascote de um agente
 class Mascot:
-    """Um Animador persistente. `set_working` só age na transição; `layer(now)` devolve a camada RGBA do instante."""
+    """Um Animador persistente. `set_working` só age na transição; `layer(now)` devolve a camada RGBA do instante.
+    `dozing` é o cochilo decorativo (ocioso nativo, cor atenuada): não muda o estado nem o rótulo exibidos."""
 
     def __init__(self, shape: str, color: RGB, size: Tuple[int, int], phase: float):
         w, h = size
@@ -248,15 +250,18 @@ class Mascot:
         forma = oa.forma_de(_shapes()[shape])
         # estado inicial "desconhecido" não existe na biblioteca: a pose é NEUTRO e a primeira entrada mistura dele
         self.anim = oa.Animador(cor_fixa=color, estado="desconhecido", inicio=0.0, forma=forma, cor_base=color,
-                                biblioteca=_Phased(_library()), estilo=estilo)
-        self.size, self.phase, self.working, self._entered = size, phase, False, False
+                                biblioteca=_Phased(_library(), phase), estilo=estilo)
+        self.size, self.phase, self.color = size, phase, color
+        self.working, self.dozing, self._entered = False, False, False
         self._still = oa.desenhar(forma, dict(oa.NEUTRO), None, 0.0, dim(color), 1.0, estilo)
 
-    def set_working(self, working: bool, now: float) -> bool:
-        """True se houve transição. Mesmo estado: não faz nada (a fase continua)."""
-        if working == self.working:
+    def set_working(self, working: bool, now: float, dozing: bool = False) -> bool:
+        """True se houve transição. Mesmo estado: não faz nada (a fase continua). WORKING vence o cochilo."""
+        dozing = dozing and not working
+        if (working, dozing) == (self.working, self.dozing):
             return False
-        self.working = working
+        self.working, self.dozing = working, dozing
+        self.anim.cor_fixa = dim(self.color) if dozing else self.color
         if working:
             # primeira vez: já na fase própria, sem mistura com ocioso (nada de aparência de sono);
             # depois: mistura nativa a partir do NEUTRO (o estado desconhecido da biblioteca fica parado)
@@ -265,11 +270,19 @@ class Mascot:
             self.anim.ir_para("trabalhando", now if self._entered else now - self.phase)
             self._entered = True
         else:
-            self.anim.ir_para("desconhecido", now)
+            self.anim.ir_para("ocioso" if dozing else "desconhecido", now)
         return True
 
     def layer(self, now: float):
-        return self.anim.camada(now) if self.working else self._still
+        if self.working:
+            return self.anim.camada(now)
+        if not self.dozing:
+            return self._still
+        # cochilo: corpo, espiada e Zzz andam na fase própria; a mistura nativa continua no tempo real
+        a = self.anim
+        params, mix = a.parametros_atuais(now)
+        return oa.desenhar(a.forma, params, a.biblioteca.get("ocioso"), now - a.inicio + self.phase, a.cor_atual(now),
+                           alpha_extras=mix, estilo=a.estilo)
 
 
 def build(ids: List[str], lead_id: Optional[str], colors: Optional[Dict[str, str]] = None) -> Tuple[List[Mascot], Geometry]:
