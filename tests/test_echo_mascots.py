@@ -139,6 +139,16 @@ class Animation(unittest.TestCase):
         self.assertGreater(working_bbox[2] - working_bbox[0] + working_bbox[3] - working_bbox[1],
                            still.getbbox()[2] - still.getbbox()[0] + still.getbbox()[3] - still.getbbox()[1])   # linhas e engrenagem
 
+    def test_simultaneous_reentry_keeps_independent_phases(self):
+        mascots, _ = em.build(ids(6), ids(6)[0])
+        for m in mascots:
+            m.set_working(True, 10.0)
+            m.set_working(False, 20.0)
+            m.set_working(True, 30.0)
+        for t in (31.0, 34.43):
+            poses = {tuple(sorted(m.anim.parametros_atuais(t)[0].items())) for m in mascots}
+            self.assertEqual(len(poses), 6)
+
     def test_agents_keep_independent_phases(self):
         a, b = self.mascot("agente-interno-01"), self.mascot("agente-interno-02")
         a.set_working(True, 50.0)

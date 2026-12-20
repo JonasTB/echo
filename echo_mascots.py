@@ -48,6 +48,19 @@ def _library():
     return oa.Biblioteca.carregar(OVERLAY, pacote=PACKAGE)
 
 
+class _Phased:
+    """A mesma biblioteca para todos; `offset` só desloca o relógio de WORKING de um agente, sem mexer na mistura."""
+
+    def __init__(self, base):
+        self.base, self.offset = base, 0.0
+
+    def parametros(self, state: str, t: float):
+        return self.base.parametros(state, t + self.offset if state == "trabalhando" else t)
+
+    def __getattr__(self, name):
+        return getattr(self.base, name)
+
+
 def shape_ids() -> Tuple[str, ...]:
     return tuple(sorted(_shapes()))
 
@@ -235,7 +248,7 @@ class Mascot:
         forma = oa.forma_de(_shapes()[shape])
         # estado inicial "desconhecido" não existe na biblioteca: a pose é NEUTRO e a primeira entrada mistura dele
         self.anim = oa.Animador(cor_fixa=color, estado="desconhecido", inicio=0.0, forma=forma, cor_base=color,
-                                biblioteca=_library(), estilo=estilo)
+                                biblioteca=_Phased(_library()), estilo=estilo)
         self.size, self.phase, self.working, self._entered = size, phase, False, False
         self._still = oa.desenhar(forma, dict(oa.NEUTRO), None, 0.0, dim(color), 1.0, estilo)
 
@@ -247,6 +260,8 @@ class Mascot:
         if working:
             # primeira vez: já na fase própria, sem mistura com ocioso (nada de aparência de sono);
             # depois: mistura nativa a partir do NEUTRO (o estado desconhecido da biblioteca fica parado)
+            # na reentrada o relógio da animação segue na fase própria: quem volta junto não pisca em uníssono
+            self.anim.biblioteca.offset = self.phase if self._entered else 0.0
             self.anim.ir_para("trabalhando", now if self._entered else now - self.phase)
             self._entered = True
         else:
