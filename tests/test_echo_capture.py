@@ -199,8 +199,17 @@ class Service(Base):
 
     def test_sequence_allows_normal_transitions(self):
         new = picture(9)
-        threading.Timer(0.1, self.publish, (new, "b", 2)).start()
-        answer = self.server.capture(3, 0.15)
+        real_png, published = ec.png_bytes, []
+
+        def png_then_publish(image):
+            data = real_png(image)               # a primeira amostra real já foi lida e codificada...
+            if not published:
+                published.append(True)
+                self.publish(new, "b", 2)        # ...só então chega a transição normal, antes da segunda amostra
+            return data
+        with mock.patch.object(ec, "png_bytes", png_then_publish):
+            answer = self.server.capture(3, 0.15)
+        self.assertEqual(published, [True])
         frames = json.loads((self.root / answer["batch"] / "manifest.json").read_text())["frames"]
         self.assertEqual([f["frame"] for f in frames], [1, 2, 2])
 

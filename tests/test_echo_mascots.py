@@ -1122,30 +1122,71 @@ class Pipeline(unittest.TestCase):
             self.assertNotIn(forbidden, err.getvalue())
 
     def test_real_acquirer_is_independent_of_a_slow_screen_and_joins_on_shutdown(self):
-        reads = []
+        guard = 30.0                                   # só protege contra deadlock; nenhuma asserção depende de tempo
+        reads, twelve, blocked, release = [], threading.Event(), threading.Event(), threading.Event()
+        at_block = []                                  # leituras já feitas quando o envio prendeu: só as seguintes provam independência
         gen0 = eo._read_openbot(eo._activity_query("chan-r", ["a-1"]))[0]
 
         def read(cid, ids_):
             reads.append(time.monotonic())
+            if at_block and len(reads) - at_block[0] >= 12:
+                twelve.set()
             return gen0, {"a-1": "codex"}
 
         class Slow(FakeTela):
+            held = False
+
             def enviar_imagem(self, img):
-                time.sleep(0.15)
+                if not Slow.held:                      # o primeiro envio real fica preso até o teste liberá-lo
+                    Slow.held = True
+                    at_block.append(len(reads))
+                    blocked.set()
+                    if not release.wait(guard):
+                        raise OSError("envio preso não foi liberado")
                 return super().enviar_imagem(img)
         ombro = fake_ombro()
         ombro.TelaTurUsb = lambda tr: Slow(tr)
         args = types.SimpleNamespace(channel_id="chan-r", ombro_dir=None, interval=0.03, flip=False, fps=FPS, metrics=False)
-        stop = threading.Event()
-        timer = threading.Timer(1.0, stop.set)
-        timer.start()
-        self.addCleanup(timer.cancel)
-        code = es.run(args, io.StringIO(), ombro=ombro, read=read, stop=stop)
-        sends = len(FakeTela.instances[0].frames)
-        self.assertEqual(code, 0)
-        self.assertGreaterEqual(len(reads), 12)                    # a leitura continuou no ritmo dela...
-        self.assertLessEqual(sends, 9)                             # ...enquanto o envio lento limitou os quadros
-        self.assertLess(sends, len(reads))
+        stop, outcome = threading.Event(), {}
+
+        def work():
+            try:
+                outcome["code"] = es.run(args, io.StringIO(), ombro=ombro, read=read, stop=stop)
+            except BaseException as e:  # noqa: BLE001 - devolvido ao teste, que o reafirma
+                outcome["error"] = e
+
+        worker = threading.Thread(target=work, name="echo-run-under-test", daemon=True)
+
+        def cleanup():                                 # em qualquer caminho: solta o envio, pede parada e espera o fim
+            release.set()
+            stop.set()
+            worker.join(guard)
+        self.addCleanup(cleanup)
+        worker.start()
+
+        def reached(event, what):                      # falha logo se es.run morrer antes do evento (nunca espera o guarda à toa)
+            end = time.monotonic() + guard
+            while not event.is_set():
+                if not worker.is_alive() or time.monotonic() > end:
+                    self.fail("%s (es.run %s; resultado: %r)" % (what, "terminou" if not worker.is_alive() else "ainda roda", outcome))
+                event.wait(0.01)
+        reached(blocked, "o primeiro envio nunca começou")
+        reached(twelve, "a leitura não continuou com o envio preso")
+        self.assertEqual(FakeTela.instances[0].frames, [])              # o envio ainda está preso: 12 leituras NOVAS sem nenhum quadro aceito
+        self.assertGreaterEqual(len(reads) - at_block[0], 12)
+        self.assertNotIn("error", outcome)
+        release.set()
+        deadline = time.monotonic() + guard
+        while len(FakeTela.instances[0].frames) < 2 and "error" not in outcome and time.monotonic() < deadline:
+            time.sleep(0.005)                          # envios voltam a acontecer depois da liberação
+        sends_before_stop = len(FakeTela.instances[0].frames)
+        stop.set()
+        worker.join(guard)
+        self.assertFalse(worker.is_alive(), "es.run não encerrou")
+        self.assertNotIn("error", outcome)
+        self.assertEqual(outcome.get("code"), 0)
+        self.assertGreaterEqual(len(reads), 12)                    # a leitura continuou no ritmo dela (12 depois do bloqueio)...
+        self.assertGreaterEqual(sends_before_stop, 2)              # ...e os envios retomaram depois da liberação (0 quadros < 12 leituras durante o bloqueio)
         self.assertFalse([th for th in threading.enumerate() if th.name == "echo-acquirer"])   # join feito
 
     def test_acquirer_publishes_backs_off_and_flags_fatal_and_changed_source(self):
