@@ -1,11 +1,14 @@
-# Echo CI (CP 025): quality validation only. No deploy, release, install, publish or write-back.
-# First real run: push to the maintenance branch below. Nothing else triggers it.
+# Echo CI (CP 025, triggers widened in CP 026): quality validation only. No deploy, release, install, publish or write-back.
+# Triggers: push to maintenance/** (the acceptance run) and pull requests targeting maintenance/** (advisory). Never main.
 name: ci
 
 on:
   push:
     branches:
-      - maintenance/cp025
+      - "maintenance/**"
+  pull_request:
+    branches:
+      - "maintenance/**"
 
 permissions: {}   # no default token scopes; the single job grants itself read-only contents
 

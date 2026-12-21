@@ -238,11 +238,12 @@ class Workflow(unittest.TestCase):
         for u in uses:
             self.assertRegex(u, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$", u)
 
-    def test_only_the_maintenance_branch_push_triggers_it(self):
+    def test_only_maintenance_push_and_maintenance_targeted_pull_requests_trigger_it(self):
         import re
         on = self.text.split("\npermissions:", 1)[0]
-        self.assertEqual(re.findall(r"^  (\w+):", on, re.M), ["push"])
-        self.assertEqual(re.findall(r"^      - (\S+)", on, re.M), ["maintenance/cp025"])
+        self.assertEqual(re.findall(r"^  (\w+):", on, re.M), ["push", "pull_request"])
+        self.assertEqual(re.findall(r"^      - (\S+)", on, re.M), ['"maintenance/**"', '"maintenance/**"'])
+        self.assertEqual(re.findall(r"^    (\w+):", on, re.M), ["branches", "branches"])   # no tags, paths or other filters
 
     def test_least_privilege_and_no_secrets(self):
         import re
