@@ -1,57 +1,117 @@
 # Architecture
 
-Echo is a read-only display. One process owns the USB panel. It reads the selected OpenBot channel about once a second and draws the latest picture at 15 frames per second.
+Echo is a read-only display. One process owns the USB panel. It reads the selected OpenBot channel about once a second and draws the latest picture at 15 frames per second. It does not send prompts, approve actions, or store conversation text.
 
 ![Synthetic demo. Reference of the four visual states.](assets/states-gallery.png)
 
 ```mermaid
 flowchart LR
-  channel[OpenBot channel, read only] -->|about 1 s| stream[echo_stream.py]
-  providers[Grok, Codex, OpenCode Go, Antigravity] --> runtime[echo_runtime.py, 15 FPS]
+  db[OpenBot SQLite, read only] --> observer[echo_observer.py]
+  observer --> stream[echo_stream.py]
+  grok[grok usage] --> usage[echo_grok_usage.py]
+  agy[agy usage] --> usage2[echo_agy_usage.py]
+  codex[codex app-server] --> usage3[echo_codex_usage.py]
+  go[OpenCode Go usage] --> usage4[echo_opencode_usage.py]
+  usage --> demo[echo_demo.py]
+  usage2 --> demo
+  usage3 --> demo
+  usage4 --> demo
+  stream --> runtime[echo_runtime.py]
+  demo --> paneldraw[echo_provider_usage.py]
   identities[identities.json, local, read once] --> mascots[echo_mascots.py]
-  stream --> runtime
-  mascots --> orbit[echo_orbit.py, 1280x720]
+  mascots --> orbit[echo_orbit.py]
+  paneldraw --> orbit
+  stream --> orbit
   orbit --> runtime
-  runtime --> panel[TURZX 5.2 inch]
+  runtime --> driver[pinned Ombro USB driver]
+  driver --> panel[TURZX 5.2 inch]
+  runtime --> capture[echo_capture.py]
 ```
 
 | Piece | Job |
 |---|---|
-| `echo_runtime.py` | Long-running process. Waits for the panel, draws, and exits cleanly on request. |
+| `echo_runtime.py` | Long-running process. Owns the panel, draws, backs off, and exits cleanly on request. |
 | `echo_stream.py` | Reads the channel on its own thread and keeps one latest snapshot. |
+| `echo_observer.py` | Read-only channel query, including a structured question that is still unanswered. |
 | `echo_orbit.py` | Lead on the axis, satellites, names, states, and the fixed footer. |
-| `echo_mascots.py` | One native animator per agent. |
-| `anim-echo/` | Echo-only animation files on top of Mascotinhos `vivo`. The library is not modified. |
+| `echo_mascots.py` | One native animator per agent. Echo-only poses live in `anim-echo/`. Mascotinhos is not modified. |
+| `echo_demo.py` | Builds the view the drawers consume, including provider cards. Holds the pinned driver hashes. |
+| `echo_provider_usage.py` | Draws the footer. It does not collect quota. |
+| `echo_grok_usage.py` | Grok quota from `grok usage --json` only. |
+| `echo_agy_usage.py` | Antigravity quota from `agy usage --json` only. |
+| `echo_codex_usage.py` | Codex quota from the official `account/rateLimits/read` method only. |
+| `echo_opencode_usage.py` | OpenCode Go quota from the documented usage endpoint only. |
+| `echo_capture.py` | On-demand PNG of the last frame the driver accepted. Nothing is written until asked. |
 | `echoctl` | Status, start, stop, restart, logs, and an optional local screenshot. |
 | `install.sh` | Private copy, hashed dependencies, LaunchAgent, and rollback if start fails. |
 | `identities.json` | Optional local map from an agent to a shape and colors. Read once at start. Not in the source tree. |
+
+## Acquisition
+
+`echo_stream.py` asks `echo_observer.py` for the selected channel. The observer reads the local OpenBot database. It does not write. A structured question with no resolution can mark an agent as waiting for a person. Native approval cards are not in that database, so v1.0.0 does not treat them as waiting.
+
+The stream thread replaces one snapshot. The draw loop never waits on the database. A missing source uses the same waits as a missing panel: 1 second, then 2, then 4, then 5. Recovery starts again at 1 second. The exponent is capped so a long absence cannot crash the process.
+
+## Rendering
+
+`echo_orbit.py` composes a 1280×720 frame: the lead, satellites, names, state labels, and the Provider Usage footer. `echo_mascots.py` runs one native animator per agent. `echo_provider_usage.py` paints a card only from values the collectors already returned. A missing window stays absent. A stale window does not keep showing an old percent.
+
+The runtime copies that frame to the panel at 15 frames per second. One process is the only owner of the USB device.
+
+## Capture
+
+`echo_capture.py` keeps the last frame the driver accepted. A private Unix socket in the same process serves one request at a time. Encoding happens off the frame loop. The PNG is evidence of the accepted frame, not of what the physical panel showed. No file is written until `echoctl screenshot` or another local client asks.
+
+## USB
+
+The driver is three pinned files from Ombro Screen: `logging_config.py`, `usb_direto.py`, and `tur_usb.py`. `echo_runtime.py` checks their SHA-256 before use. They are copied at install time. They are not stored in the Echo git tree. See [ombro-driver.md](ombro-driver.md).
+
+## Concurrency
+
+- The stream thread updates one snapshot. The frame loop reads that snapshot.
+- Each provider collector runs on its own worker and returns cards. The footer is redrawn only when those cards change, then copied each frame.
+- Capture encodes outside the frame loop and handles one request at a time.
+- Stopping the process releases the USB interface and stops collectors that are in flight.
+
+## External sources
+
+| Source | What Echo uses | What Echo does not do |
+|---|---|---|
+| OpenBot database | Channel membership, turn activity, unanswered structured questions | Write, send prompts, approve, or read command text for display |
+| Grok CLI | `grok usage --json` | Infer quota or read the credential file |
+| Antigravity CLI | `agy usage --json` | Infer quota or read the credential file |
+| Codex app-server | `account/rateLimits/read` | Reset, renew, or add credit |
+| OpenCode Go | Documented usage endpoint | Infer quota |
+| Ombro driver | Push pixels to one TURZX 5.2 inch panel | Talk to any other display |
+
+Claude Code quota is not a source in v1.0.0.
 
 ## States
 
 The label UNKNOWN is not a claim that the agent is idle.
 
 - **Working** when the snapshot shows a running turn.
-- **Waiting for you** when the channel is waiting for a person. The label is ESPERANDO VOCÊ.
+- **Waiting for you** when a structured question is unanswered. The label is ESPERANDO VOCÊ.
 - **Quiet unknown** while the source is healthy and no activity has been seen for under five minutes.
 - **Doze** after five continuous quiet minutes with a healthy source. The label stays UNKNOWN.
 - **Still neutral** when the source is missing. Old activity is dropped.
 
 A new activity interrupts the doze on the next read.
 
-## Waits
-
-A missing panel and a missing source use the same visible waits: 1 second, then 2, then 4, then 5. A recovery starts again at 1 second. The exponent is capped so a long absence cannot crash the process.
-
 ## Outside this version
 
 Claude Code quota, a celebration pose, a quota alert, extra performance work, and the 3.5 inch panel are not part of v1.0.0.
 
-The Ombro driver is a pinned checkout, three files, checked by hash. Dependencies are installed from documented origins. They are not copied into the git tree.
-
 ## Português
 
-O Echo lê o canal e desenha. Um processo só fala com a tela. A leitura ocorre cerca de uma vez por segundo. O desenho mira 15 quadros por segundo.
+O Echo lê e desenha. Um processo é o único dono da tela USB. A leitura do canal ocorre cerca de uma vez por segundo. O desenho mira 15 quadros por segundo. O Echo não envia pedidos, não aprova ações e não guarda texto de conversa.
 
-O rótulo UNKNOWN não afirma ociosidade. Trabalhando usa a mesma expressão em todas as formas. ESPERANDO VOCÊ é a espera pela pessoa. O cochilo depois de cinco minutos é só desenho. A fonte perdida volta à pose parada e esconde a atividade anterior.
+A leitura fica em `echo_observer.py` e `echo_stream.py`. A thread de leitura troca um único snapshot. O laço de desenho não espera o banco. As esperas de fonte ou tela ausente são 1, 2, 4 e depois 5 segundos. Uma recuperação recomeça em 1 segundo.
 
-Grok, Codex, OpenCode Go e Antigravity têm cartão. Claude Code não tem, nesta versão.
+O desenho está em `echo_orbit.py`, `echo_mascots.py` e `echo_provider_usage.py`. O rodapé só pinta o que os coletores devolveram. Os coletores são `echo_grok_usage.py`, `echo_agy_usage.py`, `echo_codex_usage.py` e `echo_opencode_usage.py`. Cada um usa só a consulta oficial do próprio provedor. Claude Code não é fonte nesta versão.
+
+`echo_capture.py` guarda o último quadro aceito pelo driver e grava um PNG só quando alguém pede. O PNG não prova o que a tela física mostrou.
+
+O USB usa três arquivos pinados do Ombro Screen, conferidos por SHA-256. Eles não entram na árvore Git do Echo.
+
+O rótulo UNKNOWN não afirma ociosidade. Trabalhando usa a mesma expressão em todas as formas. ESPERANDO VOCÊ vale para uma pergunta estruturada ainda sem resposta. O cochilo depois de cinco minutos é só desenho. A fonte perdida volta à pose parada e esconde a atividade anterior.
