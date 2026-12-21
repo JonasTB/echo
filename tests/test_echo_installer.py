@@ -714,8 +714,10 @@ class Installer(unittest.TestCase):
         self.assertIn("pillow==13.0.0", "\n".join(lines))
         self.assertIn("--require-hashes", (ROOT / "install.sh").read_text())
         readme = (ROOT / "README.md").read_text()
-        self.assertIn("Python >= 3.11", readme)
-        self.assertIn("/usr/bin/python3", readme)
+        install_doc = (ROOT / "docs" / "install.md").read_text()      # v1.0.0 public docs: prerequisite text moved here
+        self.assertIn("Python 3.11 or newer", readme)
+        self.assertIn("Python 3.11 or newer", install_doc)
+        self.assertIn("/usr/bin/python3", install_doc)
 
     def test_label_and_nominal_supervision_contract(self):
         import echo_runtime as rt

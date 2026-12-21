@@ -1,0 +1,75 @@
+# Echo CI (CP 025): quality validation only. No deploy, release, install, publish or write-back.
+# First real run: push to the maintenance branch below. Nothing else triggers it.
+name: ci
+
+on:
+  push:
+    branches:
+      - maintenance/cp025
+
+permissions: {}   # no default token scopes; the single job grants itself read-only contents
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PIP_NO_INPUT: "1"
+
+jobs:
+  quality:
+    name: quality (macOS arm64, Python 3.14.7)
+    runs-on: macos-15            # Apple silicon (arm64) hosted runner; the gate fails if the machine is not arm64
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Echo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout pinned Ombro driver (public, read-only, detached)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          repository: jvrodrigs/ombro-screen
+          ref: f48d6a44bbb059930d7a136ab64c4a6363cdff53
+          path: ombro-src
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up Python 3.14.7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
+        with:
+          python-version: "3.14.7"
+          check-latest: false
+
+      - name: Install the pinned wheels (hash-checked, binary only, isolated venv)
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r requirements-demo.txt
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Gate self-tests (negative checks of the CI helper)
+        run: python -m unittest discover -s ci -v
+
+      - name: Preflight (runner, exact Python, wheels, Ombro commit and hashes)
+        env:
+          ECHO_OMBRO_SRC: ${{ github.workspace }}/ombro-src
+        run: python ci/ci_suite.py preflight
+
+      - name: Static checks (Python and shell syntax, JSON, asset hashes)
+        run: python ci/ci_suite.py static
+
+      - name: Full suite (565 cases, zero unexpected skips) with informative coverage
+        env:
+          ECHO_OMBRO_SRC: ${{ github.workspace }}/ombro-src
+        run: python ci/ci_suite.py suite --json "$RUNNER_TEMP/suite-report.json"
+
+      - name: Working tree must still be clean
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain --untracked-files=all -- . ':!ombro-src')" || { git status --short; echo "::error::tests modified the working tree"; exit 1; }

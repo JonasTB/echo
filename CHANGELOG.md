@@ -8,6 +8,8 @@ Maintenance after v1.0.0. Record each accepted change here, under a heading, bef
 
 ### Added
 
+- Quality workflow on macOS arm64 with Python 3.14.7: a pinned Ombro driver, 565 discovered tests with no unexpected skips, static checks, and informative coverage. Runs only on pushes to `maintenance/cp025`. See [docs/ci.md](docs/ci.md). One installer test now checks the prerequisite text in the published README and `docs/install.md`.
+
 ### Changed
 
 ### Fixed
