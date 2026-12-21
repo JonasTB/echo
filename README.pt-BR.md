@@ -1,0 +1,69 @@
+# OpenBot Echo
+
+Cada agente. Cada evento. À vista.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/echo-logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/echo-logo-light.svg">
+  <img alt="OpenBot Echo" src="docs/assets/echo-logo-light.svg" width="320">
+</picture>
+
+O Echo é um monitor local e só de leitura para um painel TURZX de 5,2 polegadas, em USB. Ele desenha um canal do OpenBot como um Mission Control orbital. Não envia pedidos, não altera tarefas e não guarda texto de conversa.
+
+![Captura ao vivo. Mission Control no painel. Os quatro cartões suportados são Antigravity, Codex, Grok e OpenCode Go. Claude aparece como indisponível.](docs/assets/hero-mission-control-real.png)
+
+![Captura ao vivo, 2 quadros por segundo. O mesmo painel em movimento.](docs/assets/live-mission-control.gif)
+
+## Episódios sintéticos
+
+Estes dois ciclos são exemplos renderizados. Não são a captura ao vivo.
+
+![Demo sintético. Espera, quieto, cochilo e transições.](docs/assets/demo-mission-control.gif)
+
+![Demo sintético. Fonte indisponível e recuperação automática.](docs/assets/demo-source-recovery.gif)
+
+Formas e estados: [docs/mascotinhos.md](docs/mascotinhos.md).
+
+## Na tela
+
+| Na tela | Significado |
+|---|---|
+| Trabalhando | Há um turno em curso. A mesma expressão vale para todas as formas. |
+| ESPERANDO VOCÊ | O canal está esperando você. |
+| UNKNOWN | Quieto por cinco minutos, depois um cochilo só visual. O rótulo continua UNKNOWN. |
+| Sem fonte | Pose parada. A atividade anterior fica oculta. O Echo continua. |
+| Provider Usage | Grok, Codex, OpenCode Go e Antigravity. |
+
+O rodapé ao vivo também pode mostrar Claude como indisponível. Claude não é um provedor suportado na v1.0.0.
+
+## Como se liga
+
+```mermaid
+flowchart LR
+  canal[Canal do OpenBot] --> leitura[Cerca de uma vez por segundo]
+  leitura --> quadro[Quadro orbital]
+  ferramentas[Grok, Codex, OpenCode Go, Antigravity] --> quadro
+  quadro --> painel[TURZX de 5,2 polegadas]
+```
+
+Um processo só fala com o painel. [docs/architecture.md](docs/architecture.md).
+
+## Instalação
+
+Apple silicon, Python 3.11 ou mais novo, Ombro Screen `f48d6a44`. Passos, personalização, comandos e desinstalação: [docs/install.md](docs/install.md).
+
+```sh
+./install.sh --channel-id CANAL --ombro-src ../ombro-screen
+```
+
+Formas opcionais ficam nesse Mac, em `identities.json`, modo `0600`.
+
+## Limites
+
+Sem cartão do Claude Code. Sem painel de 3,5 polegadas. Sem Mac Intel. Sem painel ou sem fonte, a espera é 1, 2, 4 e depois 5 segundos.
+
+## Licença
+
+MIT. `Copyright (c) 2026 Jonas Timbaúba`. Créditos: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+English: [README.md](README.md).

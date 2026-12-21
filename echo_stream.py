@@ -43,6 +43,7 @@ class Snapshot:
     rev: int = 0                     # revisão visual para a captura (0 com a captura desligada)
     reload: bool = False             # serviço: a composição precisa ser lida de novo (fonte voltou ou mudou); encerra a sessão
     doze: FrozenSet[str] = frozenset()   # cochilo decorativo (só o desenho; o estado continua UNKNOWN)
+    waiting: FrozenSet[str] = frozenset()   # pergunta ou cartão aguardando o humano; vence WORKING e cochilo
 
 
 class Latest:
@@ -70,7 +71,7 @@ class Acquirer(threading.Thread):
         super().__init__(name="echo-acquirer", daemon=True)
         self.reload = reload
         self.cid, self.ids, self.gen0, self.interval, self.slot, self.stop_event = cid, ids, gen0, interval, slot, stop
-        self.read, self.clock, self.hub = read or eo.read_channel_snapshot, clock, hub
+        self.read, self.clock, self.hub = read or eo.read_channel_attention, clock, hub
         self.wall = wall
         self.starts: List[float] = []     # instante (monotônico) em que cada leitura começou
         self.fails = 0
@@ -97,6 +98,7 @@ class Acquirer(threading.Thread):
         try:
             gen, working, *extra = self.read(self.cid, self.ids)
             pairs = extra[0] if extra else ()     # None = associações indisponíveis nesta leitura (sem recuo nem repetição)
+            waiting = frozenset(extra[1]) if len(extra) > 1 else frozenset()
             recovered, self.fails = self.fails > 0, 0
             if gen != self.gen0 or (self.reload and recovered):
                 self._invalidate()
@@ -105,7 +107,8 @@ class Acquirer(threading.Thread):
             else:
                 snap = Snapshot(frozenset(working), providers=ed.provider_labels(working.values()),
                                 links=tuple((a, b, False) for a, b in pairs or ()), links_off=pairs is None,
-                                doze=self._doze(working, self.starts[-1]))
+                                doze=self._doze(waiting.union(working), self.starts[-1]),
+                                waiting=waiting)
                 if self.hub:
                     snap = replace(snap, rev=self.hub.source_ok(_visual(snap)))
                 self.slot.put(snap)
@@ -130,7 +133,7 @@ class Acquirer(threading.Thread):
             self.hub.invalidate()
 
     def delay(self) -> float:
-        return self.interval if not self.fails else min(ed.BACKOFF_MAX_S, self.interval * 2 ** self.fails)
+        return self.interval if not self.fails else min(ed.BACKOFF_MAX_S, self.interval * 2 ** min(self.fails, 32))   # expoente limitado: 2 ** 1024 estourava o float
 
     def run(self) -> None:
         while not self.stop_event.is_set():
@@ -141,7 +144,7 @@ class Acquirer(threading.Thread):
 
 def _visual(snap: Snapshot):
     """O que muda o desenho: mesma comparação no laço de quadros e na validade da captura."""
-    return snap.working, snap.banner, snap.providers, snap.links, snap.links_off, snap.doze
+    return snap.working, snap.banner, snap.providers, snap.links, snap.links_off, snap.doze, snap.waiting
 
 
 def _start_capture(args, err, clock):
@@ -296,15 +299,17 @@ def session(args, err, tela, comp, stop: threading.Event, clock: Callable[[], fl
             if current != applied or latest != card:   # só mudança visível: retrato ou cartão de franquia
                 for aid, mascot in zip(ids, mascots):
                     mascot.set_working(aid in snap.working and not snap.banner, now,
-                                       dozing=aid in snap.doze and not snap.banner)
+                                       dozing=aid in snap.doze and not snap.banner,
+                                       waiting=aid in snap.waiting and not snap.banner,
+                                       neutral=not snap.banner)        # CP 019: UNKNOWN animado, só decorativo, e só com fonte válida
                 view = ed.build_view(channel, lead, members, {a: "" for a in snap.working} if not snap.banner else None,
                                      snap.banner, links=snap.links, providers=snap.providers, links_off=snap.links_off,
-                                     usage=latest)
+                                     usage=latest, waiting=snap.waiting)
                 if applied is not None and current != applied:
                     metrics.change()
                 applied, card = current, latest
             # animado, estático ainda não enviado, ou (com captura) revisão nova após uma interrupção que o laço não viu
-            if any(m.working or m.dozing for m in mascots) or view.links or sent != (current, card) or sent_rev != snap.rev:
+            if any(m.working or m.dozing or m.waiting or m.neutral for m in mascots) or view.links or sent != (current, card) or sent_rev != snap.rev:
                 t0 = time.perf_counter()
                 img = ed.to_native(ed.render_mascot_view(view, mascots, geom, now), args.flip)
                 copy = img.copy() if hub and not snap.banner else None        # banner nunca é capturável

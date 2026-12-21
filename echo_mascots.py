@@ -4,19 +4,26 @@ Só usa a API pública do pacote instalado em venv isolada; formas e código do 
 própria é `anim-echo/trabalhando.json` (variante da do pacote, ver THIRD_PARTY_NOTICES.md), carregada por cima de `vivo`.
 Um `Animador` persistente por agente, pacote `vivo`, 1x (sem supersampling), cor fixa por agente e fase própria.
 `WORKING` usa a camada nativa do Animador (olhos, piscadas, deformações, extras e a mistura nativa de entrada);
-`UNKNOWN` é estático: pose NEUTRO, sem extras, cor atenuada. O estado só é mudado na transição, nunca a cada quadro,
-então retratos iguais não reiniciam a animação. Avatar, cor e fase vêm do ID interno por hash (sem expô-lo).
+`UNKNOWN` (neutro) é, por padrão, estático: pose NEUTRO, sem extras, cor atenuada; com a fonte válida o serviço o anima de
+forma só decorativa (CP 019, Relaxado: respiração, olhares e piscadas, até 2 px, sem extras). O estado só é mudado na
+transição, nunca a cada quadro, então retratos iguais não reiniciam a animação. Avatar, cor e fase vêm do ID interno por hash (sem expô-lo).
 """
 import colorsys
 import hashlib
+import json
 import math
+import os
+import re
+import stat
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
 
 try:
     import mascotinhos as oa
+    from PIL import Image, ImageDraw
 except ImportError:  # modo estático (007) segue funcionando sem o pacote
     oa = None
 
@@ -48,15 +55,152 @@ def _library():
     return oa.Biblioteca.carregar(OVERLAY, pacote=PACKAGE)
 
 
-class _Phased:
-    """A mesma biblioteca para todos; só desloca o relógio de um agente (`offset` em WORKING, `rest` no cochilo)."""
+class _Reflected:
+    """A mesma animação com todo olho aberto no desenho `redondos` (o do CP 017-A, com o reflexo branco). Olhos fechados,
+    felizes ou semicerrados ficam como estão; o reflexo some nas piscadas pelo próprio desenho do pacote."""
 
-    def __init__(self, base, rest: float = 0.0):
-        self.base, self.offset, self.rest = base, 0.0, rest
+    def __init__(self, base):
+        self.base = base
+
+    def olhos_em(self, t: float):
+        return tuple("redondos" if style == "pilulas" else style for style in self.base.olhos_em(t))
+
+    def __getattr__(self, name):
+        return getattr(self.base, name)
+
+
+# pose parada: olhos abertos com reflexo, sem extras e sem movimento
+_NEUTRAL_EYES = _Reflected(SimpleNamespace(olhos_em=lambda t: ("pilulas", "pilulas"), extras=()))
+
+
+# CP 018 (Entusiasmado + Curioso 2.0, variante Moderada aprovada): deslocamento composto de até 4 px reais em WORKING.
+# Amplitudes em unidades internas do pacote, calibradas por tamanho de camada (líder 117x128 = 0,202 px/un; satélite 97x106 =
+# 0,168 px/un). Somam-se ao quique e ao amasso de `trabalhando.json`; a inclinação substitui a da base (mesmo período).
+WORK_TX, WORK_TY, WORK_TROT = 3.6, 2.4, 5.2          # períodos (s) de dx, dy e rot
+WORK_ROT_DEG = 1.8
+# altura da camada -> (ux, uy) em unidades internas; outras alturas (grade de fallback) mantêm os mesmos pixels
+_WORK_AMP = {128: (14.5, 13.5), 106: (17.0, 16.5)}
+# barra de atividade: (x, y, largura, altura) na camada de referência; ciclo indeterminado de 2,4 s
+BAR_CYCLE = 2.4
+_BAR = {128: (40, 31, 44, 6), 106: (33, 20, 36, 5)}
+_BAR_RGB = (232, 236, 245)
+
+
+# CP 019 (Neutro animado, variante Relaxado aprovada): pose tranquila decorativa do UNKNOWN, <= 2 px reais, sem extras.
+# Mesma calibração por tamanho do WORKING 2.0 (unidades internas; líder 128 e satélite 106) e mais lenta e suave que ele.
+NEUTRAL_AMP = {128: (6.0, 4.4), 106: (7.2, 5.4)}
+NEUTRAL_SY, NEUTRAL_SX, NEUTRAL_ROT_DEG = 0.022, 0.014, 0.85
+NEUTRAL_T_BREATH, NEUTRAL_T_X, NEUTRAL_T_ROT = 4.8, 6.6, 8.0           # períodos (s) da respiração, de dx e de rot
+NEUTRAL_LOOK_CYCLE, NEUTRAL_LOOK_AMP = 13.4, 13.0                      # olhares laterais: ciclo (s) e amplitude
+NEUTRAL_BLINK_CYCLES = (5.4, 8.3)
+NEUTRAL_KL = 1.02
+NEUTRAL_BLEND_S = 0.35                                                 # entrada suave vinda de WORKING, espera ou cochilo
+_NEUTRAL_ANIM_EYES = SimpleNamespace(olhos_em=lambda t: ("redondos", "redondos"), extras=())
+
+
+def _reference(h: int) -> int:
+    """Altura de referência calibrada (líder 128 ou satélite 106) mais próxima de `h`."""
+    return 128 if abs(h - 128) < abs(h - 106) else 106
+
+
+def work_amplitude(h: int) -> Tuple[float, float]:
+    """(ux, uy) em unidades internas para uma camada de altura `h`: os pixels reais aprovados, em qualquer tamanho."""
+    ref = _reference(h)
+    ux, uy = _WORK_AMP[ref]
+    return ux * ref / h, uy * ref / h
+
+
+def _smoothstep(x: float) -> float:
+    x = max(0.0, min(1.0, x))
+    return x * x * (3.0 - 2.0 * x)
+
+
+def neutral_amplitude(h: int) -> Tuple[float, float]:
+    """(ux, uy) do neutro animado para uma camada de altura `h`: os mesmos pixels reais em qualquer tamanho."""
+    ref = _reference(h)
+    ux, uy = NEUTRAL_AMP[ref]
+    return ux * ref / h, uy * ref / h
+
+
+def neutral_params(t_agent: float, h: int) -> dict:
+    """Campos do neutro animado no relógio próprio do agente (`t_agent` = agora + fase). Função pura, só decorativa."""
+    ux, uy = neutral_amplitude(h)
+    sbr = math.sin(2.0 * math.pi * t_agent / NEUTRAL_T_BREATH)
+    amp, u = NEUTRAL_LOOK_AMP, t_agent % NEUTRAL_LOOK_CYCLE
+    look = 0.0                      # esquerda em [2,8; 5,8) e direita em [9,2; 12,2): sai (0,9 s), segura (1,1 s), volta (1,0 s)
+    if 2.8 <= u < 3.7:
+        look = -amp * _smoothstep((u - 2.8) / 0.9)
+    elif 3.7 <= u < 4.8:
+        look = -amp
+    elif 4.8 <= u < 5.8:
+        look = -amp * (1.0 - _smoothstep((u - 4.8) / 1.0))
+    elif 9.2 <= u < 10.1:
+        look = amp * _smoothstep((u - 9.2) / 0.9)
+    elif 10.1 <= u < 11.2:
+        look = amp
+    elif 11.2 <= u < 12.2:
+        look = amp * (1.0 - _smoothstep((u - 11.2) / 1.0))
+    c1, c2 = NEUTRAL_BLINK_CYCLES   # duas piscadas de 0,17 s, em ciclos não harmônicos
+    b1, b2 = t_agent % c1, t_agent % c2
+    blink = 1.0 if (c1 - 0.55) <= b1 < (c1 - 0.38) or 2.4 <= b2 < 2.57 else 0.0
+    p = dict(oa.NEUTRO)
+    p.update(kL=NEUTRAL_KL, kW=1.0, olhaY=1.0, olhaX=look, pisca=blink,
+             dx=ux * math.sin(2.0 * math.pi * t_agent / NEUTRAL_T_X), dy=-uy * sbr,
+             sy=1.0 + NEUTRAL_SY * sbr, sx=1.0 - NEUTRAL_SX * sbr,
+             rot=NEUTRAL_ROT_DEG * math.sin(2.0 * math.pi * t_agent / NEUTRAL_T_ROT))
+    return p
+
+
+def bar_state(t_agent: float) -> Tuple[float, float]:
+    """(fração preenchida, opacidade) da barra indeterminada: enche (smoothstep), esmaece cheia e descansa; sem percentual."""
+    u = (t_agent % BAR_CYCLE) / BAR_CYCLE
+    if u < 0.76:
+        return _smoothstep(u / 0.76), 1.0
+    if u < 0.94:
+        return 1.0, 1.0 - _smoothstep((u - 0.76) / 0.18)
+    return 0.0, 0.0
+
+
+def draw_activity_bar(layer, t_agent: float, opacity: float = 1.0) -> None:
+    """Barra horizontal à esquerda da engrenagem, na fase própria do agente. Só o WORKING a chama."""
+    w, h = layer.size
+    ref = _reference(h)
+    k = h / ref
+    x, y, bw, bh = (round(v * k) for v in _BAR[ref])
+    frac, alpha_k = bar_state(t_agent)
+    alpha_k *= max(0.0, min(1.0, opacity))
+    ov = Image.new("RGBA", layer.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(ov)
+    rad = bh // 2
+    d.rounded_rectangle((x, y, x + bw, y + bh), radius=rad, fill=_BAR_RGB + (round(42 * opacity),),
+                        outline=_BAR_RGB + (round(82 * opacity),), width=1)
+    fw = int(round(bw * frac))
+    if fw >= 2 and alpha_k > 0.02:
+        d.rounded_rectangle((x, y, x + fw, y + bh), radius=rad, fill=_BAR_RGB + (round(235 * alpha_k),))
+    layer.alpha_composite(ov)
+
+
+class _Phased:
+    """A mesma biblioteca para todos; só desloca o relógio de um agente (`offset` em WORKING, `rest` no cochilo).
+    Em WORKING soma o deslocamento calibrado do 2.0 (`amp` = ux, uy do tamanho do agente) aos campos da animação."""
+
+    def __init__(self, base, rest: float = 0.0, amp: Tuple[float, float] = (0.0, 0.0)):
+        self.base, self.offset, self.rest, self.amp = base, 0.0, rest, amp
 
     def parametros(self, state: str, t: float):
-        shift = self.offset if state == "trabalhando" else self.rest if state == "ocioso" else 0.0
-        return self.base.parametros(state, t + shift)
+        shift = self.offset if state == "trabalhando" else self.rest if state in ("ocioso", "esperando") else 0.0
+        t += shift
+        params = self.base.parametros(state, t)
+        if state == "trabalhando":
+            params = dict(params)
+            params["dx"] = params.get("dx", 0.0) + self.amp[0] * math.sin(2.0 * math.pi * t / WORK_TX)
+            params["dy"] = params.get("dy", 0.0) + self.amp[1] * math.sin(2.0 * math.pi * t / WORK_TY)
+            params["rot"] = WORK_ROT_DEG * math.sin(2.0 * math.pi * t / WORK_TROT)
+        return params
+
+    def get(self, state: str):
+        found = self.base.get(state)
+        return found and _Reflected(found)
 
     def __getattr__(self, name):
         return getattr(self.base, name)
@@ -80,17 +224,71 @@ def hex_rgb(value: str) -> RGB:
     return int(value[1:3], 16), int(value[3:5], 16), int(value[5:7], 16)
 
 
+# Identidade fixa por ID estável (CP 020): vem de uma configuração LOCAL opcional, nunca do código distribuído.
+# Arquivo: $ECHO_HOME/identities.json (padrão ~/Library/Application Support/Echo/identities.json), modo 0600, lido uma vez
+# na partida. Formato (ver identities.example.json, IDs fictícios):
+#   {"agents": {"<id>": {"shape": "orbita", "color": "#rrggbb", "fallback_color": "#rrggbb"}}}
+# `shape` é obrigatório; `color` (sempre vale, sobre o perfil) e `fallback_color` (só sem cor no perfil) são opcionais.
+# Ausente, ilegível, grande demais ou inválido: nenhum agente é fixo e vale a regra geral (forma pelo hash do ID), sem erro.
+# Entrada inválida é descartada sozinha. O ID nunca é impresso nem registrado.
+IDENTITIES_NAME = "identities.json"
+IDENTITIES_MAX_BYTES = 64 * 1024
+IDENTITIES_MAX_AGENTS = 64
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def identities_path() -> Path:
+    return Path(os.environ.get("ECHO_HOME") or Path.home() / "Library" / "Application Support" / "Echo") / IDENTITIES_NAME
+
+
+def load_identities(path: Optional[Path] = None) -> Dict[str, Tuple[str, Optional[str], Optional[str]]]:
+    """ID -> (forma, cor que sempre vale, cor de reserva). Nunca levanta: qualquer problema vira {} ou descarta a entrada."""
+    path = path or identities_path()
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022 or info.st_size > IDENTITIES_MAX_BYTES:
+                return {}
+            raw = os.read(fd, IDENTITIES_MAX_BYTES + 1)
+        finally:
+            os.close(fd)
+        agents = json.loads(raw.decode("utf-8"))["agents"]
+        if not isinstance(agents, dict):
+            return {}
+    except (OSError, ValueError, KeyError, TypeError, UnicodeDecodeError, RecursionError):
+        return {}
+    known = set(shape_ids()) if oa is not None else None
+    out = {}
+    for ident, entry in list(agents.items())[:IDENTITIES_MAX_AGENTS]:
+        if not (isinstance(ident, str) and _ID_RE.match(ident) and isinstance(entry, dict)):
+            continue
+        shape = entry.get("shape")
+        colors = [entry.get(k) for k in ("color", "fallback_color")]
+        if not isinstance(shape, str) or (known is not None and shape not in known):
+            continue
+        if any(c is not None and not (isinstance(c, str) and _HEX_RE.match(c)) for c in colors):
+            continue
+        out[ident] = (shape, *(c.lower() if c else None for c in colors))
+    return out
+
+
+_FIXED = load_identities()
+
+
 def assign(ids: List[str], colors: Optional[Dict[str, str]] = None) -> Dict[str, Tuple[str, RGB]]:
     """ID interno -> (forma, cor), determinístico e independente da ordem de entrada.
 
     `colors` (ID -> '#rrggbb' do perfil, já resolvido e validado) só troca a COR; a forma segue o hash do ID.
     Ordena os IDs por hash e distribui as 12 formas em sequência: até 12 agentes, formas todas distintas; acima disso,
-    reuso controlado (o mesmo número de repetições para cada forma, +-1) com outro matiz. O ID nunca sai daqui."""
+    reuso controlado (o mesmo número de repetições para cada forma, +-1) com outro matiz. O ID nunca sai daqui.
+    Os agentes de `_FIXED` (configuração local, ver acima) têm forma própria, que pode repetir a de outro; a dos demais não muda por causa deles."""
     shapes = shape_ids()
     out = {}
     for rank, ident in enumerate(sorted(ids, key=lambda i: _digest("echo-avatar", i))):
-        shape = shapes[rank % len(shapes)]
-        own = (colors or {}).get(ident)
+        shape, forced, fallback = _FIXED.get(ident, (shapes[rank % len(shapes)], None, None))
+        own = forced or (colors or {}).get(ident) or fallback
         out[ident] = (shape, hex_rgb(own) if own else _color(shape, rank // len(shapes)))
     return out
 
@@ -250,32 +448,63 @@ class Mascot:
         forma = oa.forma_de(_shapes()[shape])
         # estado inicial "desconhecido" não existe na biblioteca: a pose é NEUTRO e a primeira entrada mistura dele
         self.anim = oa.Animador(cor_fixa=color, estado="desconhecido", inicio=0.0, forma=forma, cor_base=color,
-                                biblioteca=_Phased(_library(), phase), estilo=estilo)
+                                biblioteca=_Phased(_library(), phase, work_amplitude(h)), estilo=estilo)
         self.size, self.phase, self.color = size, phase, color
-        self.working, self.dozing, self._entered = False, False, False
-        self._still = oa.desenhar(forma, dict(oa.NEUTRO), None, 0.0, dim(color), 1.0, estilo)
+        self.working, self.dozing, self.waiting, self._entered = False, False, False, False
+        self.neutral = False                # CP 019: UNKNOWN animado (decorativo); False = pose parada `_still`
+        self._blend = None                  # (instante, campos, cor) de quem saiu para o neutro; mistura de 0,35 s
+        self._t0 = 0.0                      # instante da última entrada em WORKING: o relógio da barra, na fase própria
+        self._still = oa.desenhar(forma, dict(oa.NEUTRO), _NEUTRAL_EYES, 0.0, dim(color), 1.0, estilo)
 
-    def set_working(self, working: bool, now: float, dozing: bool = False) -> bool:
-        """True se houve transição. Mesmo estado: não faz nada (a fase continua). WORKING vence o cochilo."""
-        dozing = dozing and not working
-        if (working, dozing) == (self.working, self.dozing):
+    def set_working(self, working: bool, now: float, dozing: bool = False, waiting: bool = False,
+                    neutral: bool = False) -> bool:
+        """True se houve transição. Mesmo estado: não faz nada (a fase continua). Esperar o humano vence WORKING, que
+        vence o cochilo, que vence o neutro animado (`neutral`: só o serviço com fonte válida o pede; padrão parado)."""
+        working = working and not waiting
+        dozing = dozing and not working and not waiting
+        neutral = neutral and not (working or dozing or waiting)
+        if (working, dozing, waiting, neutral) == (self.working, self.dozing, self.waiting, self.neutral):
             return False
-        self.working, self.dozing = working, dozing
+        if neutral and (self.working or self.waiting or self.dozing):     # quem sai de WORKING/espera/cochilo mistura até o neutro
+            self._blend = (now, dict(self.anim.parametros_atuais(now)[0]), dim(self.color) if self.dozing else self.color)
+        self.working, self.dozing, self.waiting, self.neutral = working, dozing, waiting, neutral
         self.anim.cor_fixa = dim(self.color) if dozing else self.color
-        if working:
+        if waiting:
+            self.anim.ir_para("esperando", now)        # nativa do pacote; cada agente na sua fase
+        elif working:
             # primeira vez: já na fase própria, sem mistura com ocioso (nada de aparência de sono);
             # depois: mistura nativa a partir do NEUTRO (o estado desconhecido da biblioteca fica parado)
             # na reentrada o relógio da animação segue na fase própria: quem volta junto não pisca em uníssono
             self.anim.biblioteca.offset = self.phase if self._entered else 0.0
             self.anim.ir_para("trabalhando", now if self._entered else now - self.phase)
+            self._t0 = now
             self._entered = True
         else:
             self.anim.ir_para("ocioso" if dozing else "desconhecido", now)
         return True
 
+    def _neutral_layer(self, now: float):
+        """Neutro animado: cor atenuada, olhos redondos com reflexo, nenhum extra; entra misturado em 0,35 s se vier de outro estado."""
+        a, t_agent = self.anim, now + self.phase
+        params, color = neutral_params(t_agent, self.size[1]), dim(self.color)
+        if self._blend is not None and 0.0 <= now - self._blend[0] < NEUTRAL_BLEND_S:
+            t0, prev, prev_color = self._blend
+            k = _smoothstep((now - t0) / NEUTRAL_BLEND_S)
+            params = {key: prev.get(key, v) + (v - prev.get(key, v)) * k if isinstance(v, (int, float)) else v
+                      for key, v in params.items()}
+            color = tuple(int(round(c0 + (c1 - c0) * k)) for c0, c1 in zip(prev_color, color))
+        return oa.desenhar(a.forma, params, _NEUTRAL_ANIM_EYES, t_agent, color, alpha_extras=0.0, estilo=a.estilo)
+
     def layer(self, now: float):
         if self.working:
+            im = self.anim.camada(now)
+            # a barra só existe em WORKING confirmado, junto da engrenagem: mesma fase e mesma entrada gradual
+            draw_activity_bar(im, now - self._t0 + self.phase, self.anim.parametros_atuais(now)[1])
+            return im
+        if self.waiting:
             return self.anim.camada(now)
+        if self.neutral:
+            return self._neutral_layer(now)
         if not self.dozing:
             return self._still
         # cochilo: corpo, espiada e Zzz andam na fase própria; a mistura nativa continua no tempo real

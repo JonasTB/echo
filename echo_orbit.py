@@ -239,6 +239,8 @@ def render(view, mascots: List, geom, now: float):
     working = sum(1 for m in view.members if m.state == "WORKING")
     summary = "%d agente%s" % (len(view.members), "" if len(view.members) == 1 else "s") if banner else \
         "%d WORKING / %d agente%s" % (working, len(view.members), "" if len(view.members) == 1 else "s")
+    if ed.waiting_note(view.members):          # só com alguém esperando; o resumo habitual não muda
+        summary = ed.waiting_note(view.members) + " · " + summary
     sfont = ed._font(16)
     d.text((W - bx - 16 - int(d.textlength(summary, font=sfont)), by + (bh - 18) // 2), summary, font=sfont, fill=MUTED)
     d.text((bx + 34, by + (bh - 24) // 2), ed._fit(d, view.channel, ed._font_bold(21), 760), font=ed._font_bold(21), fill=TEXT)
@@ -247,15 +249,18 @@ def render(view, mascots: List, geom, now: float):
     centers = [geom.lead_ring if m.lead else next(rest) for m in view.members]
     nfont = ed._font(STATE_PT)
     lines = [_name_line(d, m) for m in view.members]
-    halves = [max(int(d.textlength(t, font=f)), int(d.textlength(m.state or "—", font=nfont))) // 2 + 4
+    halves = [max(int(d.textlength(t, font=f)), int(d.textlength(ed.state_label(m.state), font=nfont))) // 2 + 4
               for m, (t, f) in zip(view.members, lines)]
     shown = routes(view.links, centers, halves) if view.links and not banner else []   # mesma lista: faixa e desenho
     for k, (_, _, directed, pts) in enumerate(shown):
         _draw_link(img, pts, directed, now, k)
     for i, (member, mascot, (cx, cy, r)) in enumerate(zip(view.members, mascots, centers)):
         working_now = member.state == "WORKING" and not banner
+        waiting_now = member.state == "WAITING" and not banner
         if banner:
             stroke, sa, fa = DIM_RING, 150, 0
+        elif waiting_now:
+            stroke, sa, fa = ed.AMBER, 230, 34
         else:
             stroke, sa, fa = (GREEN, 175, 22) if working_now else (UNKNOWN_RING, UNKNOWN_RING_A, 14)
         _paste_ring(img, cx, cy, r, stroke, sa, stroke, fa)
@@ -269,11 +274,11 @@ def render(view, mascots: List, geom, now: float):
         layer = mascot.layer(now)
         img.paste(layer, (cx - layer.width // 2, cy - layer.height // 2), layer)
         text, font = lines[i]
-        label = member.state or "—"
+        label = ed.state_label(member.state)
         half = halves[i]
         d.rectangle((cx - half, cy + r + em.LABEL_GAP - 1, cx + half, cy + r + em.LABEL_GAP + em.NAME_H + em.STATE_H), fill=BG)
         _centered(d, cx, cy + r + em.LABEL_GAP, text, font, MUTED if banner else TEXT)   # sobre fundo liso: ligação não cobre texto
-        colour = GREEN if working_now else UNKNOWN_TEXT if member.state or banner else (60, 62, 72)
+        colour = ed.AMBER if waiting_now else GREEN if working_now else UNKNOWN_TEXT if member.state or banner else (60, 62, 72)
         _centered(d, cx, cy + r + em.LABEL_GAP + em.NAME_H, label, nfont, colour)
     # faixa de associação operacional
     strip = geom.strip

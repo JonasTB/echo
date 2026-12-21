@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="96" viewBox="0 0 360 96" role="img" aria-labelledby="title desc">
+  <title id="title">OpenBot Echo</title>
+  <desc id="desc">Minimalist geometric wordmark with connected letters E, C, H, and O.</desc>
+  <!-- Connected signal axis: E -> C -> H -> O (equal 34px rhythm) -->
+  <g fill="none" stroke="#0284C7" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="74" y1="48" x2="106" y2="48"/>
+    <polyline points="88,42 95,48 88,54"/>
+    <line x1="160" y1="48" x2="192" y2="48"/>
+    <polyline points="174,42 181,48 174,54"/>
+    <line x1="250" y1="48" x2="280" y2="48"/>
+    <polyline points="262,42 269,48 262,54"/>
+  </g>
+  <!-- Geometric letterforms: E C H O -->
+  <g fill="none" stroke="#0F172A" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 74 20 H 26 Q 22 20 22 24 V 72 Q 22 76 26 76 H 74"/>
+    <line x1="22" y1="48" x2="72" y2="48"/>
+    <path d="M 160 25 C 152 20 142 20 133 20 C 117 20 108 31 108 48 C 108 65 117 76 133 76 C 142 76 152 76 160 71"/>
+    <line x1="194" y1="20" x2="194" y2="76"/>
+    <line x1="248" y1="20" x2="248" y2="76"/>
+    <line x1="194" y1="48" x2="248" y2="48"/>
+    <circle cx="310" cy="48" r="28"/>
+  </g>
+  <circle cx="310" cy="48" r="5.5" fill="#10B981"/>
+</svg>

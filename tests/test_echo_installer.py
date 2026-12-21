@@ -14,7 +14,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-OMBRO = Path("/Users/jonas/Projects/ombro-screen")
+OMBRO = Path(os.environ["ECHO_OMBRO_SRC"]) if os.environ.get("ECHO_OMBRO_SRC") else Path("/nonexistent/ombro-src")   # ECHO_OMBRO_SRC: checkout limpo do Ombro f48d6a44; sem ele, os testes que o exigem são pulados
 DRIVER = ("tur_usb.py", "usb_direto.py", "logging_config.py")
 FAKE = r'''#!/bin/bash
 S="$FAKE_STATE"; echo "$*" >> "$S/calls"
@@ -102,7 +102,7 @@ class Installer(unittest.TestCase):
         self.assertTrue(all(os.path.isabs(a) for a in args if a.startswith("/")) and "--capture" in args)
         self.assertEqual(args[args.index("--ombro-dir") + 1], str(app / "driver"))
         blob = self.plist.read_text()
-        for private in ("ombro-screen", "/Users/jonas/Projects", str(ROOT)):         # sem dependência do checkout nem do Ombro
+        for private in ("ombro-screen", str(ROOT)):         # sem dependência do checkout nem do Ombro
             self.assertNotIn(private, blob)
         self.assertEqual(subprocess.run(["plutil", "-lint", str(self.plist)], capture_output=True).returncode, 0)
         self.assertEqual([c for c in self.calls() if c.startswith("bootstrap")], ["bootstrap gui/501 %s" % self.plist])

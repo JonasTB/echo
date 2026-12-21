@@ -1,0 +1,38 @@
+# Caches Python e ambientes virtuais locais
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Sistema e editores
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+
+# Temporários, logs e resultados locais de ensaio/benchmark
+*.log
+*.tmp
+*.bak
+*.orig
+*.rej
+/out/
+/evidence/
+/visual-feedback/
+
+# Configuração e dados pessoais (nunca versionar: IDs, canais, chaves)
+/identities.json
+/.env
+.env.*
+*.pem
+*.key
+
+# Ferramentas de agentes e artefatos de desenvolvimento fora da distribuição
+.claude/
+.cc-writes/

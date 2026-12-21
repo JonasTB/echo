@@ -16,6 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import capture_harness as h  # noqa: E402
+from neutral_off import static_unknown  # noqa: E402
 
 ec, ed, em, es = h.ec, h.ed, h.ed.em, h.es
 
@@ -436,6 +437,7 @@ class Loop(unittest.TestCase):
             time.sleep(0.02)
         self.assertTrue(check())
 
+    @static_unknown
     def test_png_is_the_accepted_frame_and_static_state_is_reused(self):
         for flip in (False, True):
             scene = h.Scene(bind=False, flip=flip, interval=0.5)

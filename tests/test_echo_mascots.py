@@ -26,6 +26,7 @@ import echo_provider_usage as pu  # noqa: E402
 import echo_observer as eo  # noqa: E402
 import echo_stream as es  # noqa: E402
 import test_echo_observer as t  # noqa: E402
+from neutral_off import static_unknown  # noqa: E402
 from test_echo_demo import FakeTela, Texts, fake_ombro  # noqa: E402
 from PIL import Image, ImageChops, ImageDraw  # noqa: E402
 
@@ -96,7 +97,9 @@ class Animation(unittest.TestCase):
         self.assertTrue(m.set_working(True, 100.0))
         params, u = m.anim.parametros_atuais(100.0)
         self.assertEqual((m.anim.estado, u), ("trabalhando", 1.0))             # sem mistura com "ocioso" (sono)
-        self.assertEqual(params, em._library().parametros("trabalhando", m.phase))
+        base = em._library().parametros("trabalhando", m.phase)               # a animação do Echo + o deslocamento 2.0
+        self.assertEqual({k: v for k, v in params.items() if k not in ("dx", "dy", "rot")},
+                         {k: v for k, v in base.items() if k not in ("dx", "dy", "rot")})
         self.assertIn("trabalhando", em._library().estados())
         self.assertEqual(em._library().get("trabalhando").olhos, "redondos")      # CP 017: variante do Echo sobre o vivo
 
@@ -117,10 +120,11 @@ class Animation(unittest.TestCase):
         m = self.mascot()
         m.set_working(True, 0.0)
         seen = [m.anim.parametros_atuais(k / FPS)[0] for k in range(int(8 * FPS))]
+        base = [em._library().parametros("trabalhando", k / FPS + m.phase) for k in range(int(8 * FPS))]
         self.assertLessEqual(min(p["olhaX"] for p in seen), -15)               # olhos andam pela linha, aos saltos
         self.assertGreaterEqual(max(p["olhaX"] for p in seen), 15)
         self.assertGreaterEqual(max(p["pisca"] for p in seen), 1.0)            # piscada completa
-        self.assertAlmostEqual(max(p["dy"] for p in seen) - min(p["dy"] for p in seen), 4, delta=0.1)   # quique leve (CP 017)
+        self.assertAlmostEqual(max(p["dy"] for p in base) - min(p["dy"] for p in base), 4, delta=0.1)   # quique leve (CP 017)
         self.assertGreater(max(p["sy"] for p in seen) - min(p["sy"] for p in seen), 0.02)  # deformação
         frames = [m.layer(k / FPS) for k in range(int(4 * FPS))]
         self.assertGreater(len({f.tobytes() for f in frames}), 30)             # realmente animado
@@ -1042,6 +1046,7 @@ class Pipeline(unittest.TestCase):
     def metrics(self, err):
         return json.loads(err.split("métricas: ", 1)[1])
 
+    @static_unknown
     def test_static_frames_are_sent_once_and_working_frames_every_period_with_final_goodbye_and_release(self):
         code, err = self.run_loop({}, 20, ombro=fake_ombro())
         tela = FakeTela.instances[0]
@@ -1171,6 +1176,20 @@ class Pipeline(unittest.TestCase):
         self.assertFalse(acq.step() and False)
         self.assertEqual(slot.get().fatal, 5)
 
+    def test_acquirer_backoff_survives_thousands_of_consecutive_failures(self):
+        acq = es.Acquirer("c", ["x"], (1, 2), 1.0, es.Latest(), threading.Event(), read=lambda c, i: None, clock=self.clock)
+        self.assertEqual(acq.delay(), 1.0)                                    # sem falhas: o intervalo normal
+        seen = []
+        for _ in range(5000):                                                 # cruza fails=1024, onde 2 ** n estourava o float
+            acq.fails += 1
+            seen.append(acq.delay())
+        self.assertEqual(seen[:5], [2.0, 4.0, 5.0, 5.0, 5.0])                 # mesmos intervalos de antes; teto de 5 s
+        self.assertEqual(set(seen[2:]), {5.0})
+        acq.fails = 10 ** 6
+        self.assertEqual(acq.delay(), 5.0)
+        acq.fails = 0                                                         # recuperação: volta ao intervalo normal
+        self.assertEqual(acq.delay(), 1.0)
+
     def test_latest_slot_keeps_only_the_newest_value(self):
         slot = es.Latest()
         self.assertIsNone(slot.get())
@@ -1195,6 +1214,7 @@ class Pipeline(unittest.TestCase):
         down.step()
         self.assertEqual((slot.get().providers, slot.get().links), ((), ()))            # fonte indisponível: nada herdado
 
+    @static_unknown
     def test_run_animates_links_every_period_even_with_nobody_working_and_stops_when_evidence_goes(self):
         evidence = es.Snapshot(frozenset(), links=(("a-1", "a-2", True),))
         code, err = self.run_loop({1: evidence, 12: es.Snapshot(frozenset())}, 20)

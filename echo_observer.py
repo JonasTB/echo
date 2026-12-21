@@ -33,7 +33,7 @@ import unicodedata
 from urllib.parse import quote
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, FrozenSet, List, Optional, Tuple
 
 WORKING, WAITING, IDLE, UNKNOWN = "WORKING", "WAITING", "IDLE", "UNKNOWN"
 _STATES = {"busy": WORKING, "waiting": WAITING, "idle": IDLE}
@@ -560,7 +560,51 @@ def _associations(conn: sqlite3.Connection, check: Callable[[], None], cid: str,
     return pairs
 
 
-def _activity_query(cid: str, ids: List[str], links: bool = False):
+# CP 017-D: perguntas e cartões aguardando o humano. Só o dono sai do banco: `message_json` é apenas testado
+# (tipo do item e resolução ainda nula); título, texto, opções e respostas nunca são selecionados.
+WAIT_BUDGET_S = 0.1        # teto cooperativo da etapa, dentro de BUDGET_S
+WAIT_REQUIRED = {
+    "projection_thread_messages": ("thread_id", "item_type", "message_json"),
+}
+Q_WAITING = (
+    "SELECT DISTINCT cc.agent_id FROM projection_channel_contexts cc "
+    "JOIN projection_threads th ON th.thread_id = cc.thread_id AND th.agent_id = cc.agent_id "
+    "CROSS JOIN projection_thread_messages m ON m.thread_id = cc.thread_id "
+    "WHERE cc.channel_id = ? AND cc.agent_id IN ({ids}) AND m.item_type = 'question_prompt' "
+    "AND CASE WHEN json_valid(m.message_json) THEN json_type(m.message_json, '$.questionPrompt') = 'object' "
+    "AND json_type(m.message_json, '$.questionPrompt.resolution') = 'null' END")
+
+
+def _waiting(conn: sqlite3.Connection, check: Callable[[], None], cid: str, ids: List[str]) -> FrozenSet[str]:
+    """Membros exibidos com pergunta pendente neste canal. Etapa isolada: qualquer falha local (esquema diferente, tempo
+    esgotado) devolve vazio, ou seja, o comportamento anterior; o orçamento global segue fatal para a leitura inteira."""
+    if not ids:
+        return frozenset()
+    limit = time.monotonic() + WAIT_BUDGET_S
+
+    def interrupt() -> int:
+        try:
+            check()
+        except SourceUnavailable:
+            return 1
+        return 1 if time.monotonic() > limit else 0
+
+    conn.set_progress_handler(interrupt, 1000)
+    try:
+        _check_source(conn, WAIT_REQUIRED)
+        rows = conn.execute(Q_WAITING.format(ids=",".join("?" * len(ids))), (cid, *ids))
+        found = frozenset(row[0] for row in rows)
+        if time.monotonic() > limit:
+            found = frozenset()
+    except (sqlite3.Error, SourceError, ValueError, TypeError):
+        found = frozenset()
+    finally:
+        conn.set_progress_handler(None, 0)
+    check()
+    return found
+
+
+def _activity_query(cid: str, ids: List[str], links: bool = False, attention: bool = False):
     """Atividade (turnos running) do canal e dos membros já carregados; a composição exibida não é relida.
 
     Com `links`, a mesma transação lê depois as associações e devolve (atividade, pares ou None).
@@ -573,10 +617,13 @@ def _activity_query(cid: str, ids: List[str], links: bool = False):
             check()
             active = conn.execute(Q_ROSTER_ACTIVE, (cid,)).fetchall()
             check()
+            waiting = _waiting(conn, check, cid, ids) if attention else frozenset()
             pairs = _associations(conn, check, cid, ids) if links else None
         finally:
             conn.execute("ROLLBACK")
         working = _working(active, set(ids))
+        if attention:
+            return working, pairs, waiting
         return (working, pairs) if links else working
     return run
 
@@ -590,6 +637,12 @@ def read_channel_snapshot(cid: str, ids: List[str]):
     """Leitura do modo animado: (geração, atividade, pares de associação ou None se só eles falharam)."""
     generation, (working, pairs) = _read_openbot(_activity_query(cid, ids, links=True))
     return generation, working, pairs
+
+
+def read_channel_attention(cid: str, ids: List[str]):
+    """read_channel_snapshot mais quem aguarda o humano (CP 017-D), na mesma transação."""
+    generation, (working, pairs, waiting) = _read_openbot(_activity_query(cid, ids, links=True, attention=True))
+    return generation, working, pairs, waiting
 
 
 def _run_roster(out, selector: Tuple[str, str]) -> int:

@@ -22,9 +22,11 @@ import echo_mascots as em  # noqa: E402
 import echo_observer as eo  # noqa: E402
 import echo_runtime as rt  # noqa: E402
 import echo_stream as es  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from neutral_off import static_unknown  # noqa: E402
 
 needs_oa = unittest.skipUnless(em.available(), "pacote mascotinhos ausente (venv isolada do Echo)")
-OMBRO = Path("/Users/jonas/Projects/ombro-screen")
+OMBRO = Path(os.environ["ECHO_OMBRO_SRC"]) if os.environ.get("ECHO_OMBRO_SRC") else Path("/nonexistent/ombro-src")   # ECHO_OMBRO_SRC: checkout limpo do Ombro f48d6a44; sem ele, os testes que o exigem são pulados
 GEN = (1, 1)
 IDS = ["h1", "h2", "h3"]
 MEMBERS = [(i, n, "m", "claude", "x", None) for i, n in zip(IDS, ("Maestro", "Builder", "Research"))]
@@ -268,7 +270,20 @@ class Lifecycle(unittest.TestCase):
             b.reset()
             self.assertEqual(b.next(), 1)
 
+    def test_backoff_survives_a_very_long_absence(self):
+        # regressão: 2 ** n estourava o float em n=1024 (~85 min de tela ausente) e derrubava o serviço
+        with mock.patch.multiple(rt, BACKOFF_MIN_S=1.0, BACKOFF_MAX_S=5.0):
+            b = rt.Backoff()
+            for _ in range(5000):
+                self.assertLessEqual(b.next(), 5.0)
+            self.assertEqual(b.next(), 5.0)
+            b.n = 10 ** 6                      # estado absurdo também não derruba
+            self.assertEqual(b.next(), 5.0)
+            b.reset()
+            self.assertEqual(b.next(), 1.0)
+
     # ------------------------------------------------------------ reconexão e perda
+    @static_unknown
     def test_three_reconnections_with_static_frame_release_and_never_overlap(self):
         self.start()
         for cycle in range(3):
@@ -623,6 +638,7 @@ class GrokLifecycle(Lifecycle):
         self.stopped()
         self.assertEqual([e for e, _ in usage.events], ["start", "stop", "start", "stop"])
 
+    @static_unknown
     def test_static_frame_is_resent_when_percent_countdown_or_staleness_change_and_only_then(self):
         usage = FakeUsage(self.usb)
         usage.current = eg.Card("ok", 72, "semanal", "2d 4h")
@@ -652,6 +668,7 @@ class GrokLifecycle(Lifecycle):
         self.assertIsNone(self.rendered[-1].usage)
         self.assertEqual(self.rendered[-1].providers, ())
 
+    @static_unknown
     def test_antigravity_cards_follow_the_screen_and_resend_the_static_frame_only_on_change(self):
         import echo_agy_usage as ea
         grok, agy = FakeUsage(self.usb), FakeUsage(self.usb)
@@ -682,6 +699,7 @@ class GrokLifecycle(Lifecycle):
         self.assertEqual(agy.events[0], ("start", 1))                 # só com a tela assumida
         self.assertEqual(agy.events[-1], ("stop", 0))
 
+    @static_unknown
     def test_codex_cards_follow_the_screen_replace_the_generic_label_and_keep_the_others(self):
         import echo_agy_usage as ea
         import echo_codex_usage as ec

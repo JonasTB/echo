@@ -138,7 +138,7 @@ class Backoff:
         self.n = 0
 
     def next(self) -> float:
-        d = min(BACKOFF_MAX_S, BACKOFF_MIN_S * 2 ** self.n)
+        d = min(BACKOFF_MAX_S, BACKOFF_MIN_S * 2 ** min(self.n, 32))   # expoente limitado: 2 ** 1024 estourava o float (~85 min sem tela)
         self.n += 1
         return d
 

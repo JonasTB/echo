@@ -39,6 +39,64 @@ LOG_TAIL_BYTES = 64 * 1024
 LOG_TAIL_MAX_LINES = 500
 
 
+LOG_SOURCES = (("echo.log", "log do serviço"), ("launchd.err", "erros de inicialização (launchd.err)"))
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def _tail(path: Path, limit: int):
+    """('ok', linhas, mtime) | ('vazio'|'ausente'|'inacessivel', [], None). Só arquivo comum, sem seguir symlink, no máximo
+    LOG_TAIL_BYTES lidos; controles do terminal viram '?' (launchd.err traz saída crua de processos)."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return "ausente", [], None
+    except OSError:
+        return "inacessivel", [], None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            return "inacessivel", [], None
+        if info.st_size == 0:
+            return "vazio", [], info.st_mtime
+        os.lseek(fd, max(0, info.st_size - LOG_TAIL_BYTES), os.SEEK_SET)
+        data = os.read(fd, LOG_TAIL_BYTES)
+    except OSError:
+        return "inacessivel", [], None
+    finally:
+        os.close(fd)
+    tail = [_CONTROL.sub("?", ln) for ln in data.decode("utf-8", "replace").splitlines()]
+    return "ok", tail[-limit:], info.st_mtime
+
+
+def _age(mtime: float, now: float) -> str:
+    secs = max(0, int(now - mtime))
+    for unit, size in (("d", 86400), ("h", 3600), ("min", 60)):
+        if secs >= size:
+            return "há %d %s" % (secs // size, unit)
+    return "agora há pouco"
+
+
+def show_logs(logs: Path, out, err, lines=50, now=None) -> int:
+    """echo.log e launchd.err, cada um limitado a LOG_TAIL_BYTES/LOG_TAIL_MAX_LINES. Só echo.log: saída pura, como antes.
+    Com launchd.err, cada bloco ganha um título com a idade do arquivo (arquivo antigo não passa por atual). Sem nenhum: 1."""
+    limit = max(1, min(lines, LOG_TAIL_MAX_LINES))
+    now = time.time() if now is None else now
+    found = {name: _tail(logs / name, limit) for name, _ in LOG_SOURCES}
+    shown = [(name, title) for name, title in LOG_SOURCES if found[name][0] == "ok"]
+    for name, _ in LOG_SOURCES:
+        if found[name][0] == "inacessivel":
+            print("echoctl: %s inacessível (não é arquivo comum seu ou sem permissão)." % name, file=err)
+    if not shown:
+        if not any(found[n][0] == "inacessivel" for n, _ in LOG_SOURCES):
+            print("echoctl: sem log ainda.", file=err)
+        return 1
+    for i, (name, title) in enumerate(shown):
+        if len(shown) > 1 or name != "echo.log":
+            print("%s=== %s, %s ===" % ("\n" if i else "", title, _age(found[name][2], now)), file=out)
+        print("\n".join(found[name][1]), file=out)
+    return 0
+
+
 def _run_launchctl(argv):
     """Executa o launchctl (ECHO_LAUNCHCTL só em ensaio isolado). Devolve (código, saída)."""
     tool = os.environ.get("ECHO_LAUNCHCTL") or "/bin/launchctl"
@@ -66,17 +124,7 @@ def service(cmd, out, err, runner=_run_launchctl, lines=50, sleep=time.sleep, wa
     domain = "gui/%s" % (os.environ.get("ECHO_GUI_UID") or os.getuid())
     target = "%s/%s" % (domain, LABEL)
     if cmd == "logs":
-        path = home / "logs" / "echo.log"
-        try:
-            with open(path, "rb") as f:
-                size = os.fstat(f.fileno()).st_size
-                f.seek(max(0, size - LOG_TAIL_BYTES))
-                tail = f.read().decode("utf-8", "replace").splitlines()
-        except OSError:
-            print("echoctl: sem log ainda.", file=err)
-            return 1
-        print("\n".join(tail[-max(1, min(lines, LOG_TAIL_MAX_LINES)):]), file=out)
-        return 0
+        return show_logs(home / "logs", out, err, lines)
     loaded = lambda: runner(["print", target])[0] == 0  # noqa: E731
     limit = _seconds("ECHO_ACTIVATION_TIMEOUT_S", 30.0) if wait_s is None else wait_s
     poll = _seconds("ECHO_ACTIVATION_POLL_S", 0.5)

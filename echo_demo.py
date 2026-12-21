@@ -47,6 +47,7 @@ BACKOFF_MAX_S = 5.0
 
 BG, CARD, GOLD = (14, 17, 22), (28, 33, 41), (255, 196, 0)
 GREEN, GRAY, RED, WHITE, DIM = (46, 204, 113), (140, 148, 158), (200, 50, 50), (235, 238, 242), (96, 104, 114)
+AMBER = (251, 146, 60)                 # aguardando o humano; laranja para não confundir com o dourado do líder
 
 
 # ---------------------------------------------------------------- modelo do quadro
@@ -54,7 +55,7 @@ GREEN, GRAY, RED, WHITE, DIM = (46, 204, 113), (140, 148, 158), (200, 50, 50), (
 class Member:
     name: str
     lead: bool
-    state: Optional[str]          # "WORKING", "UNKNOWN" ou None (fonte indisponível: sem estado)
+    state: Optional[str]          # "WAITING", "WORKING", "UNKNOWN" ou None (fonte indisponível: sem estado)
     homonym: Optional[Tuple[int, int]] = None   # (posição, total) entre membros de mesmo nome
 
 
@@ -94,7 +95,7 @@ def display_name(name: str) -> str:
 
 def build_view(channel: str, lead_id: Optional[str], members: List[tuple], working: Optional[Dict[str, str]],
                banner: Optional[str] = None, links: tuple = (), providers: Optional[Tuple[str, ...]] = None,
-               tag: Optional[str] = None, links_off: bool = False, usage=None) -> View:
+               tag: Optional[str] = None, links_off: bool = False, usage=None, waiting=()) -> View:
     """members: (agent_id, nome, ...) da composição; working: agent_id -> provedor efetivo (None = sem atividade válida).
     links: (id origem, id destino, direcional) com evidência real; providers: já normalizados (senão vêm de `working`)."""
     names = [display_name(m[1]) for m in members]
@@ -104,7 +105,8 @@ def build_view(channel: str, lead_id: Optional[str], members: List[tuple], worki
         shown = names[len(out)]
         seen[shown] = seen.get(shown, 0) + 1
         dup = (seen[shown], names.count(shown)) if names.count(shown) > 1 else None
-        state = None if working is None or banner else (eo.WORKING if m[0] in working else eo.UNKNOWN)
+        state = None if working is None or banner else (
+            eo.WAITING if m[0] in waiting else eo.WORKING if m[0] in working else eo.UNKNOWN)
         out.append(Member(shown, m[0] == lead_id, state, dup))
     if banner or working is None:
         providers = ()
@@ -211,10 +213,21 @@ def _fit(draw, text: str, font, width: int) -> str:
     return text + "..."
 
 
+def state_label(state: Optional[str]) -> str:
+    """Texto exibido do estado de um membro."""
+    return "ESPERANDO VOCÊ" if state == eo.WAITING else state or "—"
+
+
+def waiting_note(members) -> str:
+    """Prefixo do resumo do cabeçalho; vazio quando ninguém espera."""
+    n = sum(1 for m in members if m.state == eo.WAITING)
+    return "%d ESPERANDO VOCÊ" % n if n else ""
+
+
 def _state(draw, x_right: int, y: int, size: int, state: Optional[str]) -> None:
     font = _font(size)
-    label = state or "—"
-    colour = GREEN if state == eo.WORKING else GRAY if state else DIM
+    label = _txt(state_label(state))
+    colour = AMBER if state == eo.WAITING else GREEN if state == eo.WORKING else GRAY if state else DIM
     width = int(draw.textlength(label, font=font))
     draw.text((x_right - width, y), label, font=font, fill=colour)
     r = size // 3
@@ -262,6 +275,8 @@ def _canvas(view: View):
     d.text((W - 40 - int(d.textlength("Echo · Mission Control", font=_font(22))), 24), "Echo · Mission Control",
            font=_font(22), fill=GRAY)
     summary = "%d membros" % len(view.members) + ("" if view.banner else " · %d WORKING" % working)
+    if waiting_note(view.members):
+        summary = waiting_note(view.members) + " · " + summary
     d.text((W - 40 - int(d.textlength(summary, font=_font(26))), 58), summary, font=_font(26), fill=GRAY)
     return img, d
 
@@ -293,7 +308,7 @@ def render_view(view: View):
             x, y = 40 + col * (col_w + 16), top + row * row_h
             d.rounded_rectangle((x, y, x + col_w, y + row_h - 8), radius=10, fill=CARD)
             name_size, state_size = max(12, int(row_h * 0.42)), max(11, int(row_h * 0.34))
-            state_width = int(d.textlength(m.state or "—", font=_font(state_size))) + 2 * (state_size // 3) + 40
+            state_width = int(d.textlength(state_label(m.state), font=_font(state_size))) + 2 * (state_size // 3) + 40
             colour = WHITE if not view.banner else GRAY
             d.text((x + 18, y + (row_h - 8 - name_size) // 2),
                    _label(m, d, _font(name_size), col_w - state_width - 18), font=_font(name_size), fill=colour)
@@ -317,7 +332,7 @@ def _tile(img, d, box, member: Member, mascot, now: float, banner: bool, lead: b
     if lead:
         d.text((tx, box.y + 12), "LÍDER", font=_font(20), fill=GOLD if not banner else DIM)
     d.text((tx, y0), _label(member, d, _font(name_size), tw), font=_font(name_size), fill=WHITE if not banner else GRAY)
-    label_w = int(d.textlength(member.state or "—", font=_font(state_size)))
+    label_w = int(d.textlength(state_label(member.state), font=_font(state_size)))
     _state(d, tx + label_w + 3 * (state_size // 3), y0 + name_size + 10, state_size, member.state)   # alinhado à esquerda
 
 

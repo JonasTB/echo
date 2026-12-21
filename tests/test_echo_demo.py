@@ -18,7 +18,7 @@ import echo_observer as eo  # noqa: E402
 import test_echo_observer as t  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
-OMBRO = Path("/Users/jonas/Projects/ombro-screen")
+OMBRO = Path(os.environ["ECHO_OMBRO_SRC"]) if os.environ.get("ECHO_OMBRO_SRC") else Path("/nonexistent/ombro-src")   # ECHO_OMBRO_SRC: checkout limpo do Ombro f48d6a44; sem ele, os testes que o exigem são pulados
 
 
 class Texts:
