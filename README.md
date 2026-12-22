@@ -34,7 +34,7 @@ Shapes and states: [docs/mascotinhos.md](docs/mascotinhos.md).
 | Source unavailable | Still pose. Previous activity is hidden. Echo keeps running. |
 | Provider Usage | Grok, Codex, OpenCode Go, and Antigravity. |
 
-The live footer can also show Claude as unavailable. Claude is not a supported provider in v1.0.0.
+The live footer can also show Claude as unavailable. Claude is not a supported provider in v1.1.0.
 
 ## How it fits
 

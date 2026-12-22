@@ -12,6 +12,10 @@ flowchart LR
   agy[agy usage] --> usage2[echo_agy_usage.py]
   codex[codex app-server] --> usage3[echo_codex_usage.py]
   go[OpenCode Go usage] --> usage4[echo_opencode_usage.py]
+  base[echo_usage_base.py, shared by the four collectors] --> usage
+  base --> usage2
+  base --> usage3
+  base --> usage4
   usage --> view[echo_view.py]
   usage2 --> view
   usage3 --> view
@@ -48,13 +52,13 @@ flowchart LR
 | `echo_codex_usage.py` | Codex quota from the official `account/rateLimits/read` method only. |
 | `echo_opencode_usage.py` | OpenCode Go quota from the documented usage endpoint only. |
 | `echo_capture.py` | On-demand PNG of the last frame the driver accepted. Nothing is written until asked. |
-| `echoctl` | Status, start, stop, restart, logs, and an optional local screenshot. |
+| `echoctl` | Status, start, stop, restart, logs, and an optional local screenshot. `status --verbose` reads the end of `echo.log` and never contacts a provider. |
 | `install.sh` | Private copy, hashed dependencies, LaunchAgent, and rollback if start fails. |
 | `identities.json` | Optional local map from an agent to a shape and colors. Read once at start. Not in the source tree. |
 
 ## Acquisition
 
-`echo_stream.py` asks `echo_openbot.py` for the selected channel. That module reads the local OpenBot database. It does not write. A structured question with no resolution can mark an agent as waiting for a person. Native approval cards are not in that database, so v1.0.0 does not treat them as waiting.
+`echo_stream.py` asks `echo_openbot.py` for the selected channel. That module reads the local OpenBot database. It does not write. A structured question with no resolution can mark an agent as waiting for a person. Native approval cards are not in that database, so v1.1.0 does not treat them as waiting.
 
 The stream thread replaces one snapshot. The draw loop never waits on the database. A missing source uses the same waits as a missing panel: 1 second, then 2, then 4, then 5. Recovery starts again at 1 second. The exponent is capped so a long absence cannot crash the process.
 
@@ -90,7 +94,7 @@ The driver is three pinned files from Ombro Screen: `logging_config.py`, `usb_di
 | OpenCode Go | Documented usage endpoint | Infer quota |
 | Ombro driver | Push pixels to one TURZX 5.2 inch panel | Talk to any other display |
 
-Claude Code quota is not a source in v1.0.0.
+Claude Code quota is not a source in v1.1.0.
 
 ## States
 
@@ -106,7 +110,7 @@ A new activity interrupts the doze on the next read.
 
 ## Outside this version
 
-Claude Code quota, a celebration pose, a quota alert, extra performance work, and the 3.5 inch panel are not part of v1.0.0.
+Claude Code quota, a celebration pose, a quota alert, extra performance work, and the 3.5 inch panel are not part of v1.1.0.
 
 ## Português
 

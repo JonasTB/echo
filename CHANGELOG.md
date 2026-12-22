@@ -2,16 +2,16 @@
 
 Notable changes to OpenBot Echo. Dates use the public release. This file does not rebuild the checkpoint history. See [docs/checkpoints.md](docs/checkpoints.md) for a short index of decisions that shipped in v1.0.0.
 
-## Unreleased
+## 1.1.0
 
-Maintenance after v1.0.0. Record each accepted change here, under a heading, before it is published.
+Maintenance release with one new command option. The panel, the installer options, the Ombro driver, and the dependencies are the same as in 1.0.0.
 
 ### Added
 
-- Quality workflow on macOS arm64 with Python 3.14.7: a pinned Ombro driver, the exact test inventory of `ci/expected.json` with no unexpected skips, static checks, and informative coverage. Runs on pushes to `maintenance/**` and on pull requests that target those branches. See [docs/ci.md](docs/ci.md). One installer test now checks the prerequisite text in the published README and `docs/install.md`.
+- Quality workflow on macOS arm64 with Python 3.14.7: a pinned Ombro driver, the exact test inventory of `ci/expected.json` with no unexpected skips, static checks, and informative coverage. Runs on pushes to `main` and `maintenance/**`, and on pull requests that target those branches. See [docs/ci.md](docs/ci.md). One installer test now checks the prerequisite text in the published README and `docs/install.md`.
 - `echoctl status --verbose` shows the last recorded event of each quota provider. It is history from the log, not the current state.
 - Contract tests that pin the parts of the OpenBot SQLite schema that Echo reads.
-- Release history, compatibility notes, and maintenance guidance in `docs/`.
+- Release history, compatibility notes, and guidance to update or return to an earlier version in `docs/`.
 
 ### Changed
 
@@ -26,6 +26,8 @@ Maintenance after v1.0.0. Record each accepted change here, under a heading, bef
 - Agent and channel names that are not text are ignored.
 - The Codex child process gets a chance to exit on end of input before Echo terminates it.
 - A request to reload the source stays visible to the service until the session ends.
+
+Not in this version: Claude Code quota, native approval cards, a celebration pose, a quota alert, and the 3.5 inch panel.
 
 ## 1.0.0
 

@@ -2,7 +2,7 @@
 
 Quality validation only. The workflow `.github/workflows/ci.yml` does not deploy, install, release, publish, or write to the repository. It runs on one hosted runner, `macos-15` (Apple silicon), with Python `3.14.7`, the version the full install was checked on.
 
-Triggers: a push to any `maintenance/**` branch, which is the acceptance run, and a pull request that targets one, which is advisory. `main` and the `v1.0.0` tag do not start it.
+Triggers: a push to `main` or to any `maintenance/**` branch, which is the acceptance run, and a pull request that targets one of them, which is advisory. Tags do not start it, so a release tag must point to a commit that already passed on `main`.
 
 ## What it checks
 
@@ -27,4 +27,4 @@ Line coverage is a reference, with no minimum. It uses `sys.monitoring` from the
 
 ## Português
 
-Integração contínua só de validação: sem deploy, instalação, release, publicação ou escrita no repositório. Um runner `macos-15` (Apple silicon) com Python `3.14.7`. Ela roda em push para qualquer branch `maintenance/**` (a execução de aceite) e em pull request para uma delas (informativa); `main` e a tag `v1.0.0` não a disparam. O driver do Ombro é obtido no commit pinado e conferido pelos três SHA-256; se faltar, a execução falha antes da suíte. A suíte deve descobrir exatamente os casos listados em `ci/expected.json` e não pode ter falhas, erros nem skips inesperados. A cobertura é só uma referência, sem piso. Para mudar uma expectativa, edite `ci/expected.json` em uma revisão.
+Integração contínua só de validação: sem deploy, instalação, release, publicação ou escrita no repositório. Um runner `macos-15` (Apple silicon) com Python `3.14.7`. Ela roda em push para `main` ou para qualquer branch `maintenance/**` (a execução de aceite) e em pull request para uma delas (informativa). Tags não a disparam; por isso, a tag de uma release deve apontar para um commit já aprovado na `main`. O driver do Ombro é obtido no commit pinado e conferido pelos três SHA-256; se faltar, a execução falha antes da suíte. A suíte deve descobrir exatamente os casos listados em `ci/expected.json` e não pode ter falhas, erros nem skips inesperados. A cobertura é só uma referência, sem piso. Para mudar uma expectativa, edite `ci/expected.json` em uma revisão.

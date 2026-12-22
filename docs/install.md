@@ -2,7 +2,7 @@
 
 English first. A seção em português vem depois.
 
-These steps install the v1.0.0 tree for one user. They do not need sudo. Run them once.
+These steps install the v1.1.0 tree for one user. They do not need sudo. Run them once.
 
 ## Requirements
 
@@ -18,7 +18,7 @@ git clone https://github.com/jvrodrigs/ombro-screen.git
 git -C ombro-screen checkout --detach f48d6a44bbb059930d7a136ab64c4a6363cdff53
 git -C ombro-screen status --short
 brew install python
-git clone https://github.com/JonasTB/echo.git
+git clone --branch v1.1.0 https://github.com/JonasTB/echo.git
 cd echo
 ./install.sh --channel-id CHANNEL --ombro-src ../ombro-screen
 ```
@@ -28,6 +28,18 @@ cd echo
 The installer copies Echo to `~/Library/Application Support/Echo`, installs pinned dependencies, and only then swaps the LaunchAgent. If the new process does not stay up, the previous version returns.
 
 `--opencode-go` and capture are included unless you pass `--no-capture`. Paths to the Grok, Antigravity, and Codex tools can be set with `--grok-bin`, `--agy-bin`, and `--codex-bin`.
+
+## Update or go back
+
+Run the installer of the version you want, from its tag. From an existing clone with no local changes:
+
+```sh
+git fetch --tags
+git checkout --detach v1.1.0
+./install.sh --channel-id CHANNEL --ombro-src ../ombro-screen
+```
+
+Pass the same options as before. The installer does not remember them. To go back, use `v1.0.0` in the same steps. `identities.json` and the logs stay in both directions. Do not uninstall to change versions. `echoctl status --verbose` does not exist in v1.0.0.
 
 ## Customize
 
@@ -51,6 +63,7 @@ From `~/Library/Application Support/Echo/app`:
 | Command | Result |
 |---|---|
 | `echoctl status` | `Echo ativo.` and exit 0. Exit 3 means installed and stopped. Exit 4 means not installed. |
+| `echoctl status --verbose` | The same status and exit codes, plus service facts and the last event logged for each provider. That event is history. It does not show whether a provider works now. See [Diagnostics](../README.md#diagnostics). |
 | `echoctl start` | Loads the agent and waits until the same process stays up for 5 seconds. |
 | `echoctl stop` | Unloads the agent. |
 | `echoctl restart` | Stop, then start. |
@@ -84,13 +97,23 @@ Instale uma vez, sem sudo.
 git clone https://github.com/jvrodrigs/ombro-screen.git
 git -C ombro-screen checkout --detach f48d6a44bbb059930d7a136ab64c4a6363cdff53
 brew install python
-git clone https://github.com/JonasTB/echo.git
+git clone --branch v1.1.0 https://github.com/JonasTB/echo.git
 cd echo
 ./install.sh --channel-id CANAL --ombro-src ../ombro-screen
 ```
 
+Para atualizar, rode o instalador da versão desejada a partir da tag, em um clone sem alterações locais:
+
+```sh
+git fetch --tags
+git checkout --detach v1.1.0
+./install.sh --channel-id CANAL --ombro-src ../ombro-screen
+```
+
+Repita as mesmas opções de antes; o instalador não as guarda. Para voltar, use `v1.0.0` nos mesmos passos. O `identities.json` e os logs ficam nos dois sentidos. Não desinstale para trocar de versão. `echoctl status --verbose` não existe na v1.0.0.
+
 A personalização fica em `~/Library/Application Support/Echo/identities.json`, modo `0600`. O Echo lê esse arquivo só na partida. O exemplo acima usa identificadores fictícios.
 
-Os comandos são `echoctl status`, `start`, `stop`, `restart`, `logs` e `screenshot`. `./uninstall.sh` tira o serviço e preserva o `identities.json`.
+Os comandos são `echoctl status`, `start`, `stop`, `restart`, `logs` e `screenshot`. `echoctl status --verbose` acrescenta fatos do serviço e o último evento registrado de cada provedor. Esse evento é histórico e não mostra se o provedor funciona agora. Veja [Diagnóstico](../README.pt-BR.md#diagnóstico). `./uninstall.sh` tira o serviço e preserva o `identities.json`.
 
 Se a fonte sumir, o Echo continua e a tela fica parada. Abra o OpenBot de novo. Se a USB sair, reconecte. Não reinstale.

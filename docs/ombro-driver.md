@@ -1,8 +1,8 @@
 # Ombro driver
 
-v1.0.0 does not update the driver. The pin stays Ombro Screen `f48d6a44bbb059930d7a136ab64c4a6363cdff53`. Echo copies three files and checks SHA-256. It does not vendor them.
+v1.1.0 does not update the driver. The pin is the same as in v1.0.0: Ombro Screen `f48d6a44bbb059930d7a136ab64c4a6363cdff53`. Echo copies three files and checks SHA-256. It does not vendor them.
 
-| File | SHA-256 in v1.0.0 |
+| File | SHA-256 in v1.0.0 and v1.1.0 |
 |---|---|
 | `logging_config.py` | `3c04b58a88b6abfc5d830636db276176284eea5e32e94d18baaa3d3317080638` |
 | `usb_direto.py` | `0b8f43fa6969e2d1e51be2bc7409dad362af26894ea4393379060ccd74fd16ee` |
@@ -30,6 +30,6 @@ Do this only in a future checkpoint, with a clean checkout and a review. Do not 
 
 ## Português
 
-A v1.0.0 não atualiza o driver. O pin continua `f48d6a44bbb059930d7a136ab64c4a6363cdff53`. São três arquivos, conferidos por SHA-256, fora da árvore Git do Echo.
+A v1.1.0 não atualiza o driver. O pin é o mesmo da v1.0.0: `f48d6a44bbb059930d7a136ab64c4a6363cdff53`. São três arquivos, conferidos por SHA-256, fora da árvore Git do Echo.
 
 Uma atualização futura começa por um checkout destacado e limpo. Se o hash divergir, pare. Atualize os pins e os hashes de dependência só no candidato, rode `verify-driver` e os testes sem USB, e só então instale. Se a partida falhar, o instalador devolve a cópia anterior. Para desfazer um pin já publicado, volte aos hashes do último commit bom e instale de novo essa árvore. Não misture arquivos novos com hashes antigos.
