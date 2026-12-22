@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -287,10 +288,57 @@ class Protocol(Srv):
         self.fails(eg.NOTE_TIMEOUT, "signal.signal(signal.SIGTERM, signal.SIG_IGN)\nwhile True: time.sleep(0.05)\n", timeout=0.4)
         self.assertLess(time.monotonic() - t0, 0.4 + eg.TERM_WAIT_S + eg.KILL_WAIT_S + 2)
 
+    TRAP = ("def term(*_):\n    open(D + '/term', 'w').close(); os._exit(7)\n"
+            "signal.signal(signal.SIGTERM, term)\n")                # registra o SIGTERM e sai com um código que só ele produz
+
+    def spied(self, body, error=None, **kw):
+        """Consulta real; devolve (código de saída real do filho, encerramento pedido ao processo, na ordem)."""
+        procs, events = [], []
+
+        class Child(subprocess.Popen):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                procs.append(self)
+
+            def wait(self, timeout=None):
+                events.append(("wait", timeout))
+                return super().wait(timeout)
+
+            def terminate(self):
+                events.append("terminate")
+                super().terminate()
+        with mock.patch.object(ec.subprocess, "Popen", Child):
+            if error:
+                with self.assertRaises(error):
+                    self.fetch(body, **kw)
+            else:
+                self.assertEqual(self.fetch(body, **kw), simple())
+        self.assertEqual(len(procs), 1)
+        return procs[0].returncode, events
+
     def test_stdin_is_closed_after_the_query_so_the_child_ends_by_itself(self):
-        body = self.GOOD + "open(D + '/eof', 'w').write('x')\n"
-        self.assertEqual(self.fetch(body), simple())
-        self.assertTrue(self.wait_for(lambda: (self.d / "eof").exists(), 3.0))
+        code, events = self.spied(self.TRAP + self.GOOD + "open(D + '/eof', 'w').write('x')\n")
+        self.assertEqual((code, events), (0, [("wait", eg.TERM_WAIT_S)]))   # saiu sozinho, dentro da espera, sem ser encerrado
+        self.assertTrue((self.d / "eof").exists())
+        self.assertFalse((self.d / "term").exists())
+
+    def test_only_a_good_answer_waits_and_a_child_that_ignores_eof_is_still_reaped(self):
+        grace, reaped, hang = ("wait", eg.TERM_WAIT_S), ["terminate", ("wait", eg.TERM_WAIT_S)], "time.sleep(10)\n"
+        t0 = time.monotonic()
+        code, events = self.spied(self.TRAP + self.GOOD + hang)
+        elapsed = time.monotonic() - t0
+        self.assertEqual((code, events, (self.d / "term").exists()), (7, [grace, *reaped], True))
+        self.assertGreaterEqual(elapsed, eg.TERM_WAIT_S)
+        self.assertLess(elapsed, 5.0)                                # nem os 10 s do filho nem espera sem limite
+        cancelled = threading.Event()
+        cancelled.set()
+        second = "recv(); send({'id': 1, 'result': {}}); recv(); recv()\n"      # a falha vem só na 2ª resposta: a 1ª não dá direito à espera
+        refusal = second + "send({'id': 2, 'error': {'code': -1}})\n"
+        for label, body, error, kw in (("erro", refusal + hang, eg.Failure, {}), ("prazo", second + hang, eg.Failure, {"timeout": 0.5}),
+                                       ("cancelamento", hang, eg.Cancelled, {"stop": cancelled})):
+            with self.subTest(label):
+                self.assertEqual(self.spied(body, error, **kw), (-signal.SIGTERM, reaped))
+        self.assertFalse(any(self.alive(pid) for pid in self.read_pids()))
 
     def test_wrapper_without_exec_leaves_no_grandchild(self):
         self.assertEqual(self.fetch(exec_=False), simple())

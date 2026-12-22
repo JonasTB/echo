@@ -105,6 +105,7 @@ def fetch(path: str, stop: threading.Event, timeout: float = eg.TIMEOUT_S) -> di
                                 cwd="/", env=_child_env(path), close_fds=True, start_new_session=True)
     except (OSError, ValueError):
         raise eg.Failure(eg.NOTE_FAILED) from None
+    answered = False
     try:
         fd, deadline, total, buf = proc.stdout.fileno(), time.monotonic() + timeout, 0, b""
 
@@ -156,12 +157,19 @@ def fetch(path: str, stop: threading.Event, timeout: float = eg.TIMEOUT_S) -> di
         reply(1)
         send({"method": "initialized"})
         send({"id": 2, "method": "account/rateLimits/read"})
-        return reply(2)
+        answer = reply(2)
+        answered = True
+        return answer
     finally:
         try:
             proc.stdin.close()                                      # EOF: o app-server (e um eventual neto) encerra sozinho
         except (OSError, ValueError):
             pass
+        if answered:                                                # só quem respondeu ganha tempo para sair pelo EOF; senão, SIGTERM já
+            try:
+                proc.wait(eg.TERM_WAIT_S)
+            except subprocess.TimeoutExpired:
+                pass
         eg._reap(proc)
         proc.stdout.close()
 
