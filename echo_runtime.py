@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable, Optional
@@ -32,6 +33,7 @@ import echo_openbot as odb
 import echo_opencode_usage as eoc
 import echo_screen as sc
 import echo_stream as es
+import echo_system_usage as esu
 import echo_view as ev
 
 LABEL = "local.echo.runtime"
@@ -181,8 +183,9 @@ SOURCE_BANNERS = {
 
 class Service:
     def __init__(self, args, log: Log, stop: threading.Event, ombro, clock: Callable[[], float] = time.monotonic,
-                 read: Optional[Callable] = None, roster: Optional[Callable] = None, usage=None):
+                 read: Optional[Callable] = None, roster: Optional[Callable] = None, system=None, usage=None):
         self.usage = usage          # consulta da franquia Grok e/ou Antigravity (ou None): só trabalha enquanto o Echo tem a tela
+        self.system = system        # coletor de CPU e RAM (ou None): mesma vida, mas segue valendo sem a fonte do OpenBot
         self.args, self.log, self.stop, self.ombro, self.clock, self.read = args, log, stop, ombro, clock, read
         self.roster = roster or (lambda cid: odb._read_openbot(odb._roster_query(("id", cid))))
         self._last = None
@@ -197,10 +200,10 @@ class Service:
     def presence(self) -> bool:
         return bool(self.ombro.procurar())
 
-    def banner(self, tela, text: str) -> bool:
+    def banner(self, tela, text: str, load=None) -> bool:
         """Quadro estático de aviso com a tela já assumida. False se o USB falhou."""
         try:
-            view = ev.build_view("Echo", None, [], None, text)
+            view = replace(ev.build_view("Echo", None, [], None, text), system=load)
             tela.enviar_imagem(ev.to_native(ev.render_view(view), self.args.flip))
             return True
         except OSError:
@@ -215,12 +218,17 @@ class Service:
             except (odb.SourceUnavailable, PermissionError, odb.SourceError) as e:
                 kind = next(k for k in SOURCE_BANNERS if isinstance(e, k))
                 self.note(("fonte", kind), "fonte do OpenBot indisponível; aviso na tela, nova tentativa em até 5 s")
-                if shown != kind:
-                    if not self.banner(tela, SOURCE_BANNERS[kind]):
+                left = back.next()
+                while left > 0:              # a espera da fonte é a mesma; no meio dela só CPU e RAM podem mudar o aviso
+                    load = self.system.current() if self.system else None
+                    if shown != (kind, load):
+                        if not self.banner(tela, SOURCE_BANNERS[kind], load):
+                            return
+                        shown = (kind, load)
+                    step = min(left, esu.INTERVAL_S) if self.system else left
+                    if self.stop.wait(step):
                         return
-                    shown = kind
-                if self.stop.wait(back.next()):
-                    return
+                    left -= step
                 if not self._present():
                     return
                 continue
@@ -230,7 +238,8 @@ class Service:
             ids = [m[0] for m in members]
             code, outcome = es.session(self.args, self.log, tela, (channel, lead, members, ids, gen0, self.args.channel_id),
                                        self.stop, self.clock, None, self.read, self.presence, reload=True,
-                                       usage=self.usage.card if self.usage else None)
+                                       usage=self.usage.card if self.usage else None,
+                                       system=self.system.current if self.system else None)
             self.counts[outcome] = self.counts.get(outcome, 0) + 1
             if outcome == es.OUT_SOURCE:
                 self.note("fonte-voltou", "fonte do OpenBot voltou ou mudou; composição será relida")
@@ -267,6 +276,8 @@ class Service:
             try:
                 if self.usage:
                     self.usage.start()                # primeira consulta já, sem esperar o intervalo
+                if self.system:
+                    self.system.start()
                 self.hold(tela)
             finally:
                 try:
@@ -275,6 +286,8 @@ class Service:
                     pass
                 if self.usage:
                     self.usage.stop()                 # sem tela, sem consulta: cancela e recolhe a que estiver em curso
+                if self.system:
+                    self.system.stop()
                 self.log.line("interface USB liberada")
             self.stop.wait(BACKOFF_MIN_S)         # nunca reabre em laço apertado
         return 0
@@ -386,7 +399,7 @@ def _serve(args, sink, stop, ombro, clock, read, roster) -> int:
         codex = ecx.CodexUsage(args.codex_bin, log=sink.line) if args.codex_bin else None
         opencode = eoc.OpenCodeUsage(log=sink.line) if args.opencode_go else None
         usage = ea.Usages(grok, agy, codex, opencode) if agy or codex or opencode else grok
-        code = Service(args, sink, stop, ombro, clock, read, roster, usage).run()
+        code = Service(args, sink, stop, ombro, clock, read, roster, esu.SystemUsage(), usage).run()
         sink.line("serviço encerrado")
         return code
     finally:

@@ -25,6 +25,8 @@ flowchart LR
   identities[identities.json, local, read once] --> mascots[echo_mascots.py]
   mascots --> orbit[echo_orbit.py]
   paneldraw --> orbit
+  mac[macOS counters, CPU and RAM] --> sys[echo_system_usage.py]
+  sys --> stream
   stream --> orbit
   orbit --> runtime
   runtime --> screen[echo_screen.py]
@@ -39,7 +41,8 @@ flowchart LR
 | `echo_stream.py` | Reads the channel on its own thread and keeps one latest snapshot. |
 | `echo_openbot.py` | Read-only channel query, including a structured question that is still unanswered. It imports no other Echo module. |
 | `echo_observer.py` | Diagnostic command: local Claude sessions and one-off or watched OpenBot listings. The service does not load it. |
-| `echo_orbit.py` | Lead on the axis, satellites, names, states, and the fixed footer. |
+| `echo_orbit.py` | Header and channel bar with CPU and RAM, lead on the axis, satellites, names, states, and the fixed footer. |
+| `echo_system_usage.py` | CPU and RAM of this Mac, about once a second, on its own thread. Standard library only. |
 | `echo_mascots.py` | One native animator per agent. Echo-only poses live in `anim-echo/`. Mascotinhos is not modified. |
 | `echo_view.py` | Builds the view the drawers consume, including provider cards, and the still and Mascotinhos frames. |
 | `echo_draw.py` | Fonts, pen, palette, and labels shared by every drawer. |
@@ -62,6 +65,8 @@ flowchart LR
 
 The stream thread replaces one snapshot. The draw loop never waits on the database. A missing source uses the same waits as a missing panel: 1 second, then 2, then 4, then 5. Recovery starts again at 1 second. The exponent is capped so a long absence cannot crash the process.
 
+`echo_system_usage.py` reads two system counters through `libSystem`, with no subprocess, network, or extra privilege. CPU is the busy share of every core between two readings, from 0 to 100. RAM follows Memory Used in Activity Monitor: app memory, wired, and compressed, over physical memory, without the file cache. The two values fail and expire on their own. A missing value is a dash, never 0%. They stay on screen when the OpenBot source is missing.
+
 ## Rendering
 
 `echo_orbit.py` composes a 1280×720 frame: the lead, satellites, names, state labels, and the Provider Usage footer. `echo_mascots.py` runs one native animator per agent. `echo_provider_usage.py` paints a card only from values the collectors already returned. A missing window stays absent. A stale window does not keep showing an old percent.
@@ -74,11 +79,12 @@ The runtime copies that frame to the panel at 15 frames per second. One process 
 
 ## USB
 
-The driver is three pinned files from Ombro Screen: `logging_config.py`, `usb_direto.py`, and `tur_usb.py`. `echo_runtime.py` checks their SHA-256 before use. They are copied at install time. They are not stored in the Echo git tree. See [ombro-driver.md](ombro-driver.md).
+The driver is three pinned files from Ombro Screen: `logging_config.py`, `usb_direto.py`, and `tur_usb.py`. `echo_screen.py` checks their SHA-256 before use. They are copied at install time. They are not stored in the Echo git tree. See [ombro-driver.md](ombro-driver.md).
 
 ## Concurrency
 
 - The stream thread updates one snapshot. The frame loop reads that snapshot.
+- The CPU and RAM thread keeps one latest value per metric. The frame loop reads memory only. A new number redraws a still frame and does not touch the animations.
 - Each provider collector runs on its own worker and returns cards. The footer is redrawn only when those cards change, then copied each frame.
 - Capture encodes outside the frame loop and handles one request at a time.
 - Stopping the process releases the USB interface and stops collectors that are in flight.
@@ -92,6 +98,7 @@ The driver is three pinned files from Ombro Screen: `logging_config.py`, `usb_di
 | Antigravity CLI | `agy usage --json` | Infer quota or read the credential file |
 | Codex app-server | `account/rateLimits/read` | Reset, renew, or add credit |
 | OpenCode Go | Documented usage endpoint | Infer quota |
+| macOS | Global CPU ticks and memory counters | List processes, keep history, or send them anywhere |
 | Ombro driver | Push pixels to one TURZX 5.2 inch panel | Talk to any other display |
 
 Claude Code quota is not a source in v1.1.0.
@@ -117,6 +124,8 @@ Claude Code quota, a celebration pose, a quota alert, extra performance work, an
 O Echo lê e desenha. Um processo é o único dono da tela USB. A leitura do canal ocorre cerca de uma vez por segundo. O desenho mira 15 quadros por segundo. O Echo não envia pedidos, não aprova ações e não guarda texto de conversa.
 
 A leitura fica em `echo_openbot.py` e `echo_stream.py`. O `echo_observer.py` é só um comando de diagnóstico, que o serviço não carrega. A thread de leitura troca um único snapshot. O laço de desenho não espera o banco. As esperas de fonte ou tela ausente são 1, 2, 4 e depois 5 segundos. Uma recuperação recomeça em 1 segundo.
+
+CPU e RAM vêm de `echo_system_usage.py`, só com a biblioteca padrão, cerca de uma vez por segundo e em thread própria. CPU é a parte ocupada de todos os núcleos, de 0 a 100. RAM segue a Memória Usada do Monitor de Atividade: apps, sistema e comprimida, sem o cache de arquivos. Cada valor falha e envelhece sozinho; sem valor, a tela mostra um travessão, nunca 0%. Os dois seguem na tela sem a fonte do OpenBot.
 
 O desenho está em `echo_orbit.py`, `echo_mascots.py` e `echo_provider_usage.py`. O modelo do quadro fica em `echo_view.py`; fontes, cores e rótulos, em `echo_draw.py`. O rodapé só pinta o que os coletores devolveram. Os coletores são `echo_grok_usage.py`, `echo_agy_usage.py`, `echo_codex_usage.py` e `echo_opencode_usage.py`. O que eles têm em comum fica em `echo_usage_base.py`, que não importa outro módulo do Echo. Cada um usa só a consulta oficial do próprio provedor. Claude Code não é fonte nesta versão.
 

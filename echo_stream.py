@@ -256,12 +256,13 @@ class Metrics:
 def session(args, err, tela, comp, stop: threading.Event, clock: Callable[[], float] = time.monotonic,
             pace: Optional[Callable[[float], None]] = None, read: Optional[Callable] = None,
             presence: Optional[Callable[[], bool]] = None, reload: bool = False,
-            usage: Optional[Callable[[], object]] = None) -> Tuple[int, str]:
+            usage: Optional[Callable[[], object]] = None, system: Optional[Callable[[], tuple]] = None) -> Tuple[int, str]:
     """Uma sessão do Mission Control numa tela JÁ assumida (quem assumiu é quem fecha). `comp` = (canal, líder, membros,
     ids, geração, id do canal). Devolve (código, como terminou): parada pedida, USB perdido (envio falhou ou `presence`
     disse que a tela sumiu, mesmo com quadro estático), fonte voltou/mudou (só com `reload`: o serviço relê a composição)
     ou erro fatal da fonte. Captura, aquisição e socket são DA SESSÃO: nada disso sobrevive a ela. `usage` devolve o cartão
-    de franquia do momento (leitura de memória, sem E/S); a consulta em si não é da sessão."""
+    de franquia do momento (leitura de memória, sem E/S); a consulta em si não é da sessão. `system` devolve (CPU, RAM) do
+    mesmo jeito e vale também com a fonte do OpenBot fora: é do Mac, não do canal."""
     cid, channel, lead, members, ids, gen0 = comp[5], comp[0], comp[1], comp[2], comp[3], comp[4]
     pace = pace or stop.wait
     period = 1.0 / args.fps
@@ -309,8 +310,11 @@ def session(args, err, tela, comp, stop: threading.Event, clock: Callable[[], fl
                 if applied is not None and current != applied:
                     metrics.change()
                 applied, card = current, latest
+            load = system() if system else None
+            if view.system != load:                    # só CPU/RAM: não mexe nos Mascotinhos nem conta como mudança de estado
+                view = replace(view, system=load)
             # animado, estático ainda não enviado, ou (com captura) revisão nova após uma interrupção que o laço não viu
-            if any(m.working or m.dozing or m.waiting or m.neutral for m in mascots) or view.links or sent != (current, card) or sent_rev != snap.rev:
+            if any(m.working or m.dozing or m.waiting or m.neutral for m in mascots) or view.links or sent != (current, card, load) or sent_rev != snap.rev:
                 t0 = time.perf_counter()
                 img = ev.to_native(ev.render_mascot_view(view, mascots, geom, now), args.flip)
                 copy = img.copy() if hub and not snap.banner else None        # banner nunca é capturável
@@ -321,7 +325,7 @@ def session(args, err, tela, comp, stop: threading.Event, clock: Callable[[], fl
                 metrics.frame((t1 - t0) * 1000, (t2 - t1) * 1000)
                 if copy is not None:
                     hub.publish(copy, snap.rev, metrics.accepted, rendered)
-                sent, sent_rev = (current, card), snap.rev
+                sent, sent_rev = (current, card, load), snap.rev
             deadline += period
             late = clock()
             if deadline <= late:                   # prazo vencido: descarta (nunca acumula quadros atrasados)
@@ -353,7 +357,8 @@ def session(args, err, tela, comp, stop: threading.Event, clock: Callable[[], fl
             if mascots is not None and tela.aberta and outcome in (OUT_STOP, OUT_FATAL):
                 for mascot in mascots:
                     mascot.set_working(False, clock())
-                banner_view = ev.build_view(channel, lead, members, None, "ECHO ENCERRADO: dados não são atuais")
+                banner_view = replace(ev.build_view(channel, lead, members, None, "ECHO ENCERRADO: dados não são atuais"),
+                                      system=(None, None) if system else None)
                 tela.enviar_imagem(ev.to_native(ev.render_mascot_view(banner_view, mascots, geom, clock()), args.flip))
         except BaseException:  # noqa: BLE001 - arrumação; a liberação é o que importa
             pass
@@ -366,17 +371,23 @@ def session(args, err, tela, comp, stop: threading.Event, clock: Callable[[], fl
 def run(args, err, ombro=None, clock: Callable[[], float] = time.monotonic,
         pace: Optional[Callable[[float], None]] = None, read: Optional[Callable] = None,
         stop: Optional[threading.Event] = None) -> int:
-    """Demo animada (--usb --mascots), modo manual: uma sessão e fim. `clock`, `pace` e `read` são injetáveis para os testes."""
+    """Demo animada (--usb --mascots), modo manual: uma sessão e fim. `clock`, `pace` e `read` são injetáveis para os testes.
+    `args.system`: coletor de CPU e RAM (echo_system_usage), ligado só enquanto a tela é nossa."""
     code, started = sc.start(args, err, ombro)
     if started is None:
         return code
     tela, cid, channel, lead, members, ids, gen0 = started
-    stop = stop or threading.Event()
+    stop, system = stop or threading.Event(), getattr(args, "system", None)
     try:
-        code, outcome = session(args, err, tela, (channel, lead, members, ids, gen0, cid), stop, clock, pace, read)
+        if system:
+            system.start()
+        code, outcome = session(args, err, tela, (channel, lead, members, ids, gen0, cid), stop, clock, pace, read,
+                                system=system.current if system else None)
         if outcome == OUT_USB:
             print("falha na tela USB: desconectada ou recusou o envio; reconecte e reinicie manualmente.", file=err)
     finally:
         stop.set()
         tela.fechar()
+        if system:
+            system.stop()
     return code

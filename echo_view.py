@@ -38,6 +38,7 @@ class View:
     links_off: bool = False                            # associações indisponíveis (só a faixa avisa)
     usage: Optional[eb.Card] = None                    # franquia do Grok (só no serviço, com a consulta ligada)
     agy: Tuple[eb.ProviderCard, ...] = ()              # franquia do Antigravity: 1 cartão neutro ou 1 por janela (até 2)
+    system: Optional[Tuple[Optional[int], Optional[int]]] = None   # (CPU, RAM) em %; métrica None = indisponível; sem coletor = None
 
 
 PROVIDER_NAMES = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "grok": "Grok",
@@ -110,6 +111,9 @@ def build_view(channel: str, lead_id: Optional[str], members: List[tuple], worki
 
 
 # ---------------------------------------------------------------- desenho
+GRID_PANEL = (26, 31, 40)              # barra do canal sobre o fundo da grade
+
+
 def _state(draw, x_right: int, y: int, size: int, state: Optional[str]) -> None:
     font = _font(size)
     label = _txt(state_label(state))
@@ -124,10 +128,14 @@ def _state(draw, x_right: int, y: int, size: int, state: Optional[str]) -> None:
         draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=DIM, width=2)
 
 
-def _canvas(view: View):
-    """Fundo e cabeçalho comuns ao quadro estático e ao dos Mascotinhos; devolve (imagem, caneta)."""
+def _canvas(view: View, unified: bool):
+    """Fundo e cabeçalho; devolve (imagem, caneta). `unified` = o topo com CPU e RAM, o mesmo da órbita (CP 029)."""
     img = Image.new("RGB", (W, H), BG)
     d = _Pen(ImageDraw.Draw(img))
+    if unified:
+        import echo_orbit
+        echo_orbit.paint_top(d, view, 40, GRID_PANEL)
+        return img, d
     working = sum(1 for m in view.members if m.state == odb.WORKING)
     d.text((40, 22), _fit(d, view.channel, _font(52), 760), font=_font(52), fill=WHITE)
     d.text((W - 40 - int(d.textlength("Echo · Mission Control", font=_font(22))), 24), "Echo · Mission Control",
@@ -141,7 +149,7 @@ def _canvas(view: View):
 
 def render_view(view: View):
     """Quadro 1280x720 (paisagem, antes da rotação para o painel nativo)."""
-    img, d = _canvas(view)
+    img, d = _canvas(view, view.system is not None)      # sem coletor (prévia, modo direto): cabeçalho de sempre
     top = 112
     if view.banner:
         d.rectangle((0, top, W, top + 52), fill=RED)
@@ -200,7 +208,7 @@ def render_mascot_view(view: View, mascots: List, geom, now: float):
     if geom.layout == "orbit":
         import echo_orbit
         return echo_orbit.render(view, mascots, geom, now)
-    img, d = _canvas(view)
+    img, d = _canvas(view, True)
     if view.banner:   # faixa reservada (a geometria já a considera): os mascotes não mudam de lugar
         d.rectangle((0, 100, W, 142), fill=RED)
         d.text((40, 106), _fit(d, view.banner, _font(26), W - 80), font=_font(26), fill=WHITE)

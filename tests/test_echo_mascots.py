@@ -628,9 +628,9 @@ class ConstellationRender(unittest.TestCase):
 
     def test_channel_name_is_in_the_channel_strip_and_cut_before_the_summary(self):
         _, _, _, _, spy = self.render(members_of(6), "id00", [], channel="Canal com um nome extremamente longo " * 4)
-        title = next((t, b) for t, b in spy.items if 66 <= b[1] < 110 and b[0] < 100)
+        title = next((t, b) for t, b in spy.items if 42 <= b[1] < 95 and b[0] < 100)      # CP 029: barra do canal em y 42..94
         self.assertTrue(title[0].endswith("..."))
-        self.assertLess(title[1][2], 66 + 760 + 4)
+        self.assertLess(title[1][2], 378)                                               # termina antes do bloco de CPU
 
     def test_lead_has_a_gold_ring_and_the_other_agents_do_not(self):
         view, mascots, geom, img, _ = self.render(members_of(6), "id00", ["id00"])

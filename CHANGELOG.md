@@ -2,6 +2,17 @@
 
 Notable changes to OpenBot Echo. Dates use the public release. This file does not rebuild the checkpoint history. See [docs/checkpoints.md](docs/checkpoints.md) for a short index of decisions that shipped in v1.0.0.
 
+## Unreleased (1.2.0)
+
+### Added
+
+- CPU and RAM of this Mac in the center of the channel bar, refreshed about once a second: green below 60%, yellow from 60%, red from 85%. A value that cannot be read shows a dash. No new dependency, option, or permission.
+
+### Changed
+
+- The header is shorter and the channel bar is taller, in the orbit and in the grid. The area of the Mascotinhos does not move.
+- With someone waiting, the summary drops the word "agentes" when it would reach the RAM indicator.
+
 ## 1.1.0
 
 Maintenance release with one new command option. The panel, the installer options, the Ombro driver, and the dependencies are the same as in 1.0.0.

@@ -29,7 +29,12 @@ SS = 4
 MAX_LINKS = 4                       # conexões simultâneas desenhadas (legibilidade)
 ORBIT_CY = 286                      # centro e semieixos da órbita (escala +10%)
 ORBIT_OUTER, ORBIT_INNER = (560, 102), (344, 62)
-BAR = (24, 54, 40)                  # faixa do canal: x, y, altura
+MARGIN = 24                         # margem lateral do topo na órbita (a grade usa a dela)
+BAR_Y, BAR_H, HEADER_CY = 42, 52, 22    # topo de 95 px (CP 029): cabeçalho y 0..41, barra do canal y 42..94
+CHANNEL_W = 250                     # nome do canal: termina antes do bloco de CPU
+METRIC_W, METRIC_GAP, METRIC_BASE = 244, 18, 69     # largura de CPU e de RAM, respiro da divisória, base dos números
+TRACK_Y, TRACK_H = 78, 9            # trilho do indicador
+TRACK, DIVIDER, METRIC_LABEL = (44, 48, 64), (58, 63, 84), (208, 212, 224)
 RING_W, LINK_MAIN_W, LINK_GLOW_W = 2, 2.2, 7.0
 NAME_PT = (21, 15)                  # nome do agente: maior e menor corpo
 STATE_PT, STRIP_PT = 15, 16
@@ -45,7 +50,7 @@ def _spaced(d, x: int, y: int, text: str, font, fill, spacing: int = 3) -> int:
 
 @lru_cache(maxsize=2)
 def _background(banner: bool):
-    """Fundo estático (sem texto): órbitas, faixa do canal, faixa de comunicação. Desenhado uma vez, copiado por quadro."""
+    """Fundo estático (sem texto): órbitas e faixa de comunicação. Desenhado uma vez, copiado por quadro."""
     img = Image.new("RGB", (W, H), BG)
     top, bottom, s = em.AREA_TOP, em.AREA_BOTTOM, 3
     layer = Image.new("RGB", (W * s, (bottom - top) * s), BG)
@@ -67,12 +72,76 @@ def _background(banner: bool):
     pen.ellipse((cx - ix, cy - iy, cx + ix, cy + iy), outline=SOLID, width=s)   # órbita interna
     img.paste(layer.resize((W, bottom - top), _resample), (0, top))
     d = ImageDraw.Draw(img)
-    bx, by, bh = BAR
-    d.rounded_rectangle((bx, by, W - bx, by + bh), radius=9, fill=PANEL)
-    d.ellipse((bx + 12, by + (bh - 12) // 2, bx + 24, by + (bh - 12) // 2 + 12), fill=MAGENTA)
     s_ = em.STRIP
     d.rounded_rectangle((s_.x, s_.y, s_.x + s_.w, s_.y + s_.h), radius=9, fill=ALERT if banner else PANEL)
     return img
+
+
+# ---------------------------------------------------------------- topo: cabeçalho e barra do canal com CPU e RAM (CP 029)
+def _mid(d, cy: float, text: str, font) -> int:
+    """y em que a tinta do texto fica centrada em `cy`."""
+    box = d.textbbox((0, 0), text, font=font)
+    return round(cy - (box[1] + box[3]) / 2)
+
+
+def _base(d, bottom: float, text: str, font) -> int:
+    """y em que a tinta do texto termina em `bottom`."""
+    return round(bottom - d.textbbox((0, 0), text, font=font)[3])
+
+
+def _metric(d, x: int, label: str, percent) -> None:
+    """Indicador de consumo. Sem valor: travessão neutro e trilho vazio (0% é um valor e aparece como 0%)."""
+    shown = "—" if percent is None else "%d%%" % percent
+    big, small = dr._font_bold(26), dr._font_bold(16)
+    d.text((x, _base(d, METRIC_BASE, label, small)), label, font=small, fill=METRIC_LABEL)
+    d.text((x + METRIC_W - int(d.textlength(shown, font=big)), _base(d, METRIC_BASE, shown, big)), shown, font=big,
+           fill=MUTED if percent is None else TEXT)
+    y1, radius = TRACK_Y + TRACK_H - 1, TRACK_H // 2
+    d.rounded_rectangle((x, TRACK_Y, x + METRIC_W, y1), radius=radius, fill=TRACK)
+    if percent:
+        d.rounded_rectangle((x, TRACK_Y, x + max(TRACK_H, round(METRIC_W * percent / 100)), y1), radius=radius,
+                            fill=dr.load_color(percent))
+
+
+def paint_top(d, view, margin: int = MARGIN, panel=PANEL) -> None:
+    """Topo comum à órbita e à grade (y 0..94), sobre fundo liso."""
+    banner = bool(view.banner)
+    logo, sub = dr._font_bold(26), dr._font_bold(11)
+    y = _mid(d, HEADER_CY, "echo.", logo)
+    d.text((margin, y), "echo.", font=logo, fill=TEXT)
+    _spaced(d, margin + int(d.textlength("echo.", font=logo)) + 12,
+            _base(d, d.textbbox((margin, y), "echo.", font=logo)[3], "MISSION CONTROL", sub), "MISSION CONTROL", sub, FAINT)
+    if view.tag or banner:
+        label, dot = ("SEM FONTE" if banner else view.tag), (ALERT if banner else GREEN)
+        font = dr._font_bold(13)
+        x = W - margin - int(d.textlength(label, font=font))
+        d.text((x, _mid(d, HEADER_CY, label, font)), label, font=font, fill=dot)
+        d.ellipse((x - 16, HEADER_CY - 4, x - 8, HEADER_CY + 4), fill=dot)
+    d.rounded_rectangle((margin, BAR_Y, W - margin, BAR_Y + BAR_H), radius=9, fill=panel)
+    cy, x = BAR_Y + BAR_H // 2, margin + 14
+    d.ellipse((x, cy - 6, x + 12, cy + 6), fill=MAGENTA)
+    font = dr._font_bold(21)
+    name = dr._fit(d, view.channel, font, CHANNEL_W)
+    d.text((x + 22, _mid(d, cy, name, font)), name, font=font, fill=TEXT)
+    ram_x = W // 2 + 1 + METRIC_GAP
+    if view.system is not None:                # sem coletor (prévia) não há indicador
+        _metric(d, W // 2 - METRIC_GAP - METRIC_W, "CPU", view.system[0])
+        d.line((W // 2, BAR_Y + 10, W // 2, BAR_Y + BAR_H - 10), fill=DIVIDER, width=1)
+        _metric(d, ram_x, "RAM", view.system[1])
+    count = len(view.members)
+    summary = "%d agente%s" % (count, "" if count == 1 else "s")
+    if banner and not count:
+        summary = ""                           # composição ainda não lida: "0 agentes" seria invenção
+    elif not banner:
+        summary = "%d WORKING / %s" % (sum(1 for m in view.members if m.state == "WORKING"), summary)
+    if dr.waiting_note(view.members):          # só com alguém esperando; o resumo habitual não muda
+        summary = dr.waiting_note(view.members) + " · " + summary
+    font, right = dr._font(16), W - margin - 16
+    room = right - (ram_x + METRIC_W + METRIC_GAP)                   # nunca sobre o indicador de RAM
+    if d.textlength(summary, font=font) > room:                      # com espera: "1 ESPERANDO VOCÊ · 5 WORKING / 6"
+        summary = summary.rsplit(" ", 1)[0]
+        font = dr._font(16 if d.textlength(summary, font=font) <= room else 14)
+    d.text((right - int(d.textlength(summary, font=font)), _mid(d, cy, summary, font)), summary, font=font, fill=MUTED)
 
 
 @lru_cache(maxsize=64)
@@ -111,7 +180,7 @@ def _short(d, member) -> str:
 
 # ---------------------------------------------------------------- ligações (camada dinâmica; só com evidência)
 LINK_CLEAR = 12        # folga entre o traço (halo + pulso) e anéis/textos de terceiros
-LINK_Y = (100, em.AREA_BOTTOM)    # faixa vertical livre para o traço (abaixo da faixa do canal, acima da faixa de comunicação)
+LINK_Y = (100, em.AREA_BOTTOM)    # faixa vertical livre para o traço (abaixo da barra do canal, acima da faixa de comunicação)
 _BEND = (0.0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.7, -1.7, 2.2, -2.2)   # saídas do anel, em rad, a partir da direção direta
 
 
@@ -226,24 +295,7 @@ def render(view, mascots: List, geom, now: float):
     banner = bool(view.banner)
     img = _background(banner).copy()
     d = dr._Pen(ImageDraw.Draw(img))
-    # cabeçalho e faixa do canal
-    bx, by, bh = BAR
-    d.text((bx, 8), "echo.", font=dr._font_bold(34), fill=TEXT)
-    _spaced(d, bx + int(d.textlength("echo.", font=dr._font_bold(34))) + 14, 26, "MISSION CONTROL", dr._font_bold(13), FAINT, 4)
-    if view.tag or banner:
-        label, dot = ("SEM FONTE" if banner else view.tag), (ALERT if banner else GREEN)
-        font = dr._font_bold(14)
-        x = W - bx - int(d.textlength(label, font=font))
-        d.text((x, 23), label, font=font, fill=dot)
-        d.ellipse((x - 18, 28, x - 10, 36), fill=dot)
-    working = sum(1 for m in view.members if m.state == "WORKING")
-    summary = "%d agente%s" % (len(view.members), "" if len(view.members) == 1 else "s") if banner else \
-        "%d WORKING / %d agente%s" % (working, len(view.members), "" if len(view.members) == 1 else "s")
-    if dr.waiting_note(view.members):          # só com alguém esperando; o resumo habitual não muda
-        summary = dr.waiting_note(view.members) + " · " + summary
-    sfont = dr._font(16)
-    d.text((W - bx - 16 - int(d.textlength(summary, font=sfont)), by + (bh - 18) // 2), summary, font=sfont, fill=MUTED)
-    d.text((bx + 34, by + (bh - 24) // 2), dr._fit(d, view.channel, dr._font_bold(21), 760), font=dr._font_bold(21), fill=TEXT)
+    paint_top(d, view)
     # centros (cx, cy, raio) na ordem dos membros
     rest = iter(geom.rings)
     centers = [geom.lead_ring if m.lead else next(rest) for m in view.members]

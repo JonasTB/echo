@@ -112,6 +112,9 @@ class _Pen:
     def textlength(self, s, *a, **k):
         return self._d.textlength(_txt(s), *a, **k)
 
+    def textbbox(self, xy, s, *a, **k):
+        return self._d.textbbox(xy, _txt(s), *a, **k)
+
     def __getattr__(self, name):
         return getattr(self._d, name)
 
@@ -119,3 +122,8 @@ class _Pen:
 def usage_color(percent: int):
     """Verde acima de 50, amarelo acima de 20 até 50, vermelho até 20."""
     return USAGE_GREEN if percent > 50 else USAGE_GOLD if percent > 20 else USAGE_RED
+
+
+def load_color(percent: int):
+    """CPU e RAM (consumo, o inverso da franquia): verde abaixo de 60, amarelo de 60 a 84, vermelho a partir de 85."""
+    return USAGE_RED if percent >= 85 else USAGE_GOLD if percent >= 60 else USAGE_GREEN

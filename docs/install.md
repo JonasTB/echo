@@ -116,4 +116,4 @@ A personalização fica em `~/Library/Application Support/Echo/identities.json`,
 
 Os comandos são `echoctl status`, `start`, `stop`, `restart`, `logs` e `screenshot`. `echoctl status --verbose` acrescenta fatos do serviço e o último evento registrado de cada provedor. Esse evento é histórico e não mostra se o provedor funciona agora. Veja [Diagnóstico](../README.pt-BR.md#diagnóstico). `./uninstall.sh` tira o serviço e preserva o `identities.json`.
 
-Se a fonte sumir, o Echo continua e a tela fica parada. Abra o OpenBot de novo. Se a USB sair, reconecte. Não reinstale.
+Se a fonte sumir, o Echo continua: os Mascotinhos ficam parados, e CPU e RAM seguem atualizando. Abra o OpenBot de novo. Se a USB sair, reconecte. Não reinstale.

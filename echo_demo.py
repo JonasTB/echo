@@ -180,6 +180,8 @@ def main(argv: Optional[List[str]] = None, out=None, err=None, ombro=None, sleep
         with rt.sigterm_as_interrupt():      # SIGTERM = Ctrl-C: limpeza normal e saída 0
             if args.mascots:
                 import echo_stream
+                import echo_system_usage
+                args.system = echo_system_usage.SystemUsage()
                 return echo_stream.run(args, err, ombro=ombro)
             return run_usb(args, err, ombro=ombro, sleep=sleep)
     except KeyboardInterrupt:

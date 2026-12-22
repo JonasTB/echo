@@ -3,7 +3,7 @@
   "runner": {"system": "Darwin", "machine": "arm64"},
   "python": "3.14.7",
   "ombro_commit": "f48d6a44bbb059930d7a136ab64c4a6363cdff53",
-  "tests_total": 610,
+  "tests_total": 636,
   "tests_per_module": {
     "test_echo_agy_usage": 57,
     "test_echo_associations": 20,
@@ -23,6 +23,7 @@
     "test_echo_opencode_usage": 9,
     "test_echo_provider_usage": 22,
     "test_echo_runtime": 39,
+    "test_echo_system_usage": 26,
     "test_echo_working2": 10
   },
   "allowed_skips": []
