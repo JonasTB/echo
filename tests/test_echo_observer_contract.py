@@ -12,7 +12,7 @@ from unittest import mock
 
 import test_echo_associations as a
 
-eo = a.eo
+eo, odb = a.eo, a.odb
 CID, IDS = a.CID, a.IDS
 SECRET = "SEGREDO-FORA-DO-CONTRATO"
 MESSAGES = "CREATE TABLE projection_thread_messages(thread_id TEXT, item_type TEXT, message_json TEXT);"
@@ -42,7 +42,7 @@ def roster():
 
 
 def activity():
-    return eo.read_channel_activity(CID, IDS)[1]
+    return odb.read_channel_activity(CID, IDS)[1]
 
 
 def attention():
@@ -60,7 +60,7 @@ class Contract(a.Fixture):
     def setUp(self):
         super().setUp()
         for budget in ("BUDGET_S", "LINK_BUDGET_S", "WAIT_BUDGET_S"):   # aqui o tema é esquema; máquina lenta não pode virar falha
-            patch = mock.patch.object(eo, budget, 60.0)
+            patch = mock.patch.object(odb, budget, 60.0)
             patch.start()
             self.addCleanup(patch.stop)
         self.w.executescript(MESSAGES)
@@ -118,7 +118,7 @@ class Schema(Contract):
 
     def test_every_column_read_by_sql_is_declared_and_every_action_is_a_read(self):
         read, actions = {}, set()
-        real = eo._connect_openbot_ro
+        real = odb._connect_openbot_ro
 
         def connect(path):
             conn = real(path)
@@ -130,7 +130,7 @@ class Schema(Contract):
                 return sqlite3.SQLITE_OK
             conn.set_authorizer(authorize)
             return conn
-        with mock.patch.object(eo, "_connect_openbot_ro", connect):
+        with mock.patch.object(odb, "_connect_openbot_ro", connect):
             for reader, contract in ((turns, TURNS), (roster, ROSTER), (activity, ACTIVITY), (attention, {**ACTIVITY, **LINKS, **WAIT})):
                 read.clear()
                 reader()
@@ -402,7 +402,7 @@ class Boundary(Contract):
             finally:
                 away.rename(shm)
             self.assertEqual(self.everything(), healthy)
-            with mock.patch.object(eo, "Q_ROSTER_ACTIVE", "SELECT falha_no_meio_da_leitura"), self.assertRaises(eo.SourceUnavailable):
+            with mock.patch.object(odb, "Q_ROSTER_ACTIVE", "SELECT falha_no_meio_da_leitura"), self.assertRaises(eo.SourceUnavailable):
                 attention()
             self.assertEqual(self.everything(), healthy)
         self.assertEqual(self.descriptors(), descriptors)
@@ -414,6 +414,22 @@ class Boundary(Contract):
         self.assertEqual(self.everything(), healthy)
         self.w.execute("COMMIT")
         self.assertEqual((turns(), activity()), ([], {}))
+        # uma leitura é um retrato só: o que for gravado depois que ela começou não pode aparecer nela
+        self.w.execute("UPDATE projection_turns SET status = 'running'")
+        check = odb._check_turn_ids
+
+        def committed_meanwhile(conn):
+            self.w.execute("UPDATE projection_turns SET status = 'completed'")
+            self.w.execute("DELETE FROM projection_channel_tasks")
+            self.w.execute("DELETE FROM projection_thread_messages")
+            check(conn)
+        for reader in (attention, turns, roster):
+            with self.subTest(reader=reader.__name__):
+                self.w.execute("UPDATE projection_turns SET status = 'running'")
+                expected = reader()
+                with mock.patch.object(odb, "_check_turn_ids", committed_meanwhile):
+                    self.assertEqual(reader(), expected)
+                self.assertNotEqual(reader(), expected)
 
     def test_the_connection_refuses_writes_even_if_query_only_is_turned_off(self):
         for prepare in ("SELECT 1", "PRAGMA query_only = OFF"):

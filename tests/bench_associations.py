@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import echo_observer as eo  # noqa: E402
+import echo_openbot as odb  # noqa: E402
 import echo_stream as es  # noqa: E402
 import test_echo_observer as t  # noqa: E402
 
@@ -100,10 +101,10 @@ def measure(size, rows, members, history, samples):
         writer, ids = build(home, size, rows, members, history)
         try:
             with mock.patch.dict(os.environ, {"HOME": str(home)}):
-                gen0 = eo.read_channel_activity("echo", ids)[0]
+                gen0 = odb.read_channel_activity("echo", ids)[0]
                 slot = es.Latest()
                 acquirer = es.Acquirer("echo", ids, gen0, 1.0, slot, threading.Event())
-                total, links, real = [], [], eo._associations
+                total, links, real = [], [], odb._associations
 
                 def timed(*a):
                     start = time.perf_counter()
@@ -113,7 +114,7 @@ def measure(size, rows, members, history, samples):
                         links.append((time.perf_counter() - start) * 1000)
                 outcomes = {"pares": 0, "sem_associacao_local": 0, "aviso_global_ou_fatal": 0}
                 by_deadline = other_local = 0
-                with mock.patch.object(eo, "_associations", timed):
+                with mock.patch.object(odb, "_associations", timed):
                     for _ in range(samples):
                         start = time.perf_counter()
                         acquirer.step()
@@ -123,7 +124,7 @@ def measure(size, rows, members, history, samples):
                             outcomes["aviso_global_ou_fatal"] += 1
                         elif snap.links_off:
                             outcomes["sem_associacao_local"] += 1
-                            if links[-1] >= eo.LINK_BUDGET_S * 1000:
+                            if links[-1] >= odb.LINK_BUDGET_S * 1000:
                                 by_deadline += 1
                             else:
                                 other_local += 1

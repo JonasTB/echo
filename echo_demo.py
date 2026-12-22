@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Callable, List, Optional
 
 import echo_mascots as em  # noqa: F401 - parte da interface deste módulo
-import echo_observer as eo
+import echo_openbot as odb
 # Interface preservada: quem usa estes nomes por echo_demo continua recebendo os mesmos objetos.
 from echo_draw import (CARD, GOLD, GRAY, GREEN, H, RED, USAGE_RED, W, _Pen, state_label, usage_color,  # noqa: F401
                        waiting_note)
@@ -62,18 +62,18 @@ def run_usb(args, err, ombro=None, sleep: Callable[[float], None] = time.sleep) 
         while True:
             banner = None
             try:
-                gen, working = eo.read_channel_activity(cid, ids)
+                gen, working = odb.read_channel_activity(cid, ids)
                 if gen != gen0:
                     banner, working = "FONTE MUDOU: composição pode estar defasada; reinicie o Echo", None
                 fails = 0
-            except eo.SourceUnavailable:
+            except odb.SourceUnavailable:
                 banner, working = "FONTE INDISPONÍVEL: dados anteriores ocultados", None
                 fails += 1
             except PermissionError:
                 print("recusado: caminho do banco do OpenBot sem os controles exigidos.", file=err)
                 code = 3
                 break
-            except eo.SourceError as e:
+            except odb.SourceError as e:
                 print("erro: %s." % e, file=err)
                 code = 5
                 break
@@ -151,7 +151,7 @@ def main(argv: Optional[List[str]] = None, out=None, err=None, ombro=None, sleep
             ids = ["m1", "m2", "m3", "m4", "m5", "m6"]       # os IDs sintéticos da fixture
             mascots, geom = echo_mascots.build(ids, "m1")
             for m, member in zip(mascots, view.members):
-                m.set_working(member.state == eo.WORKING, args.at)
+                m.set_working(member.state == odb.WORKING, args.at)
             img = render_mascot_view(view, mascots, geom, args.at)
         else:
             img = render_view(view)

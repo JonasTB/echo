@@ -7,7 +7,7 @@ from unittest import mock
 import test_echo_associations as a
 import test_echo_mascots as tm
 
-eo = a.eo
+eo, odb = a.eo, a.odb
 import echo_demo as ed  # noqa: E402
 import echo_mascots as em  # noqa: E402
 import echo_stream as es  # noqa: E402
@@ -72,7 +72,7 @@ class Query(a.Fixture):
             self.assertEqual(eo.read_channel_attention(a.CID, a.IDS)[1:], (*expected, waiting), label)
 
         check("normal", frozenset({"a-3"}))
-        with mock.patch.object(eo, "WAIT_BUDGET_S", -1.0):
+        with mock.patch.object(odb, "WAIT_BUDGET_S", -1.0):
             check("sem tempo", frozenset())
         self.prompt("th-2", raw="{quebrado")
         check("JSON inválido é ignorado", frozenset({"a-3"}))

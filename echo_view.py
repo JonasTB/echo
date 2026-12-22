@@ -7,7 +7,7 @@ import math
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
-import echo_observer as eo
+import echo_openbot as odb
 import echo_usage_base as eb
 from echo_draw import (AMBER, BG, CARD, DIM, GOLD, GRAY, GREEN, H, RED, W, WHITE, _fit, _font, _label, _Pen, _txt,
                        state_label, waiting_note)
@@ -74,7 +74,7 @@ def build_view(channel: str, lead_id: Optional[str], members: List[tuple], worki
         seen[shown] = seen.get(shown, 0) + 1
         dup = (seen[shown], names.count(shown)) if names.count(shown) > 1 else None
         state = None if working is None or banner else (
-            eo.WAITING if m[0] in waiting else eo.WORKING if m[0] in working else eo.UNKNOWN)
+            odb.WAITING if m[0] in waiting else odb.WORKING if m[0] in working else odb.UNKNOWN)
         out.append(Member(shown, m[0] == lead_id, state, dup))
     if banner or working is None:
         providers = ()
@@ -113,7 +113,7 @@ def build_view(channel: str, lead_id: Optional[str], members: List[tuple], worki
 def _state(draw, x_right: int, y: int, size: int, state: Optional[str]) -> None:
     font = _font(size)
     label = _txt(state_label(state))
-    colour = AMBER if state == eo.WAITING else GREEN if state == eo.WORKING else GRAY if state else DIM
+    colour = AMBER if state == odb.WAITING else GREEN if state == odb.WORKING else GRAY if state else DIM
     width = int(draw.textlength(label, font=font))
     draw.text((x_right - width, y), label, font=font, fill=colour)
     r = size // 3
@@ -128,7 +128,7 @@ def _canvas(view: View):
     """Fundo e cabeçalho comuns ao quadro estático e ao dos Mascotinhos; devolve (imagem, caneta)."""
     img = Image.new("RGB", (W, H), BG)
     d = _Pen(ImageDraw.Draw(img))
-    working = sum(1 for m in view.members if m.state == eo.WORKING)
+    working = sum(1 for m in view.members if m.state == odb.WORKING)
     d.text((40, 22), _fit(d, view.channel, _font(52), 760), font=_font(52), fill=WHITE)
     d.text((W - 40 - int(d.textlength("Echo · Mission Control", font=_font(22))), 24), "Echo · Mission Control",
            font=_font(22), fill=GRAY)

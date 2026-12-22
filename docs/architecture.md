@@ -6,8 +6,8 @@ Echo is a read-only display. One process owns the USB panel. It reads the select
 
 ```mermaid
 flowchart LR
-  db[OpenBot SQLite, read only] --> observer[echo_observer.py]
-  observer --> stream[echo_stream.py]
+  db[OpenBot SQLite, read only] --> openbot[echo_openbot.py]
+  openbot --> stream[echo_stream.py]
   grok[grok usage] --> usage[echo_grok_usage.py]
   agy[agy usage] --> usage2[echo_agy_usage.py]
   codex[codex app-server] --> usage3[echo_codex_usage.py]
@@ -33,7 +33,8 @@ flowchart LR
 |---|---|
 | `echo_runtime.py` | Long-running process. Owns the panel, draws, backs off, and exits cleanly on request. |
 | `echo_stream.py` | Reads the channel on its own thread and keeps one latest snapshot. |
-| `echo_observer.py` | Read-only channel query, including a structured question that is still unanswered. |
+| `echo_openbot.py` | Read-only channel query, including a structured question that is still unanswered. It imports no other Echo module. |
+| `echo_observer.py` | Diagnostic command: local Claude sessions and one-off or watched OpenBot listings. The service does not load it. |
 | `echo_orbit.py` | Lead on the axis, satellites, names, states, and the fixed footer. |
 | `echo_mascots.py` | One native animator per agent. Echo-only poses live in `anim-echo/`. Mascotinhos is not modified. |
 | `echo_view.py` | Builds the view the drawers consume, including provider cards, and the still and Mascotinhos frames. |
@@ -53,7 +54,7 @@ flowchart LR
 
 ## Acquisition
 
-`echo_stream.py` asks `echo_observer.py` for the selected channel. The observer reads the local OpenBot database. It does not write. A structured question with no resolution can mark an agent as waiting for a person. Native approval cards are not in that database, so v1.0.0 does not treat them as waiting.
+`echo_stream.py` asks `echo_openbot.py` for the selected channel. That module reads the local OpenBot database. It does not write. A structured question with no resolution can mark an agent as waiting for a person. Native approval cards are not in that database, so v1.0.0 does not treat them as waiting.
 
 The stream thread replaces one snapshot. The draw loop never waits on the database. A missing source uses the same waits as a missing panel: 1 second, then 2, then 4, then 5. Recovery starts again at 1 second. The exponent is capped so a long absence cannot crash the process.
 
@@ -111,7 +112,7 @@ Claude Code quota, a celebration pose, a quota alert, extra performance work, an
 
 O Echo lê e desenha. Um processo é o único dono da tela USB. A leitura do canal ocorre cerca de uma vez por segundo. O desenho mira 15 quadros por segundo. O Echo não envia pedidos, não aprova ações e não guarda texto de conversa.
 
-A leitura fica em `echo_observer.py` e `echo_stream.py`. A thread de leitura troca um único snapshot. O laço de desenho não espera o banco. As esperas de fonte ou tela ausente são 1, 2, 4 e depois 5 segundos. Uma recuperação recomeça em 1 segundo.
+A leitura fica em `echo_openbot.py` e `echo_stream.py`. O `echo_observer.py` é só um comando de diagnóstico, que o serviço não carrega. A thread de leitura troca um único snapshot. O laço de desenho não espera o banco. As esperas de fonte ou tela ausente são 1, 2, 4 e depois 5 segundos. Uma recuperação recomeça em 1 segundo.
 
 O desenho está em `echo_orbit.py`, `echo_mascots.py` e `echo_provider_usage.py`. O modelo do quadro fica em `echo_view.py`; fontes, cores e rótulos, em `echo_draw.py`. O rodapé só pinta o que os coletores devolveram. Os coletores são `echo_grok_usage.py`, `echo_agy_usage.py`, `echo_codex_usage.py` e `echo_opencode_usage.py`. O que eles têm em comum fica em `echo_usage_base.py`, que não importa outro módulo do Echo. Cada um usa só a consulta oficial do próprio provedor. Claude Code não é fonte nesta versão.
 

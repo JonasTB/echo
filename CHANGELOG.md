@@ -17,6 +17,7 @@ Maintenance after v1.0.0. Record each accepted change here, under a heading, bef
 
 - The four quota collectors now share `echo_usage_base.py` instead of depending on the Grok collector. Limits, timeouts, messages, and cards are the same.
 - `echo_demo.py` keeps the preview and direct USB commands. Drawing, the view, and the panel driver now live in `echo_draw.py`, `echo_view.py`, and `echo_screen.py`, with no import cycle. Pictures and commands are the same.
+- The read-only OpenBot query now lives in `echo_openbot.py`. `echo_observer.py` keeps the Claude session check and its commands, and the service no longer loads it. Queries, limits, and commands are the same.
 - Timing tests for capture and Mascotinhos no longer depend on machine speed.
 
 ### Fixed

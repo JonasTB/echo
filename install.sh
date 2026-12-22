@@ -81,7 +81,7 @@ chmod 700 "$HOME_DIR" "$HOME_DIR/logs"
 NEW="$HOME_DIR/app.new" PREV="$HOME_DIR/app.prev"
 rm -rf "$NEW"; mkdir -p "$NEW/driver" "$NEW/anim-echo"
 trap 'rm -rf "$NEW"' EXIT
-for f in echo_agy_usage.py echo_capture.py echo_codex_usage.py echo_demo.py echo_draw.py echo_grok_usage.py echo_mascots.py echo_observer.py echo_opencode_usage.py echo_orbit.py echo_provider_usage.py echo_runtime.py echo_screen.py echo_stream.py echo_usage_base.py echo_view.py echoctl requirements-demo.txt THIRD_PARTY_NOTICES.md README.md anim-echo/trabalhando.json anim-echo/ocioso.json; do
+for f in echo_agy_usage.py echo_capture.py echo_codex_usage.py echo_demo.py echo_draw.py echo_grok_usage.py echo_mascots.py echo_observer.py echo_openbot.py echo_opencode_usage.py echo_orbit.py echo_provider_usage.py echo_runtime.py echo_screen.py echo_stream.py echo_usage_base.py echo_view.py echoctl requirements-demo.txt THIRD_PARTY_NOTICES.md README.md anim-echo/trabalhando.json anim-echo/ocioso.json; do
   [ -f "$SRC/$f" ] || die "falta $SRC/$f"
   cp "$SRC/$f" "$NEW/$f"
 done

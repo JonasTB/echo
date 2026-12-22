@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import echo_observer as eo  # noqa: E402
+import echo_openbot as odb  # noqa: E402
 
 NOW = 1_800_000_000.0
 SECRET = "SEGREDO-NAO-IMPRIMIR"
@@ -466,7 +467,7 @@ class OpenBot(Base):
         before = self.files()
         self.assertEqual(self.run_ob()[0], 0)
         self.assertEqual((hashlib.sha256(self.db.read_bytes()).hexdigest(), self.files()), (h, before))
-        conn = eo._connect_openbot_ro(self.db)
+        conn = odb._connect_openbot_ro(self.db)
         try:
             with self.assertRaises(sqlite3.Error):
                 conn.execute("INSERT INTO projection_agents VALUES('x','{}')")
@@ -491,15 +492,15 @@ class OpenBot(Base):
         ticks = iter(x * 0.3 for x in range(1000))
         with mock.patch.object(eo.time, "monotonic", lambda: next(ticks)):
             self.assertEqual(self.run_ob()[0:2], (4, ""))         # orçamento estourado
-        with mock.patch.object(eo.sqlite3, "connect", side_effect=sqlite3.OperationalError("database is locked")):
+        with mock.patch.object(sqlite3, "connect", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.run_ob()[0:2], (4, ""))         # ocupado
-        real = eo._identity
+        real = odb._identity
         calls = []
         def changing(fd, name):
             calls.append(name)
             ident = real(fd, name)
             return ident if len(calls) <= 3 else (ident[0], ident[1] + 1)
-        with mock.patch.object(eo, "_identity", changing):
+        with mock.patch.object(odb, "_identity", changing):
             self.assertEqual(self.run_ob()[0:2], (4, ""))         # dispositivo/inode mudou
         self.assertEqual(self.run_ob()[0], 0)
 
@@ -508,7 +509,7 @@ class OpenBot(Base):
         long_query = ("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 1000000000000) "
                       "SELECT COUNT(*) FROM c")
         started = time.monotonic()
-        with mock.patch.object(eo, "Q_COUNT", long_query), mock.patch.object(eo, "BUDGET_S", 0.3):
+        with mock.patch.object(odb, "Q_COUNT", long_query), mock.patch.object(odb, "BUDGET_S", 0.3):
             code, out, err = self.run_ob()
         self.assertEqual((code, out), (4, ""))                    # só o handler do SQLite pode ter parado a consulta
         self.assertIn("INDISPONÍVEL", err)
@@ -525,9 +526,9 @@ class OpenBot(Base):
     def test_connection_is_closed_when_query_only_fails_at_startup(self):
         fake = mock.Mock()
         fake.execute.side_effect = sqlite3.OperationalError("falha")
-        with mock.patch.object(eo.sqlite3, "connect", return_value=fake):
+        with mock.patch.object(sqlite3, "connect", return_value=fake):
             with self.assertRaises(sqlite3.Error):
-                eo._connect_openbot_ro(self.db)
+                odb._connect_openbot_ro(self.db)
         fake.close.assert_called_once_with()
 
     def test_openbot_is_exclusive_and_rejects_interval_without_watch_and_stale_after_before_opening_anything(self):
@@ -797,7 +798,7 @@ class OpenBotRoster(Base):
         self.assertIn("avatarColor", eo.Q_AGENTS)
         self.assertIn("avatarHue", eo.Q_AGENTS)
         self.assertIn("agent_id IN (%s)", eo.Q_AGENTS)               # só os IDs já selecionados
-        for q in (eo.Q_ROSTER_ACTIVE,):
+        for q in (odb.Q_ROSTER_ACTIVE,):
             self.assertNotIn("avatar", q)
         import inspect
         self.assertNotIn("avatar", inspect.getsource(eo._activity_query))

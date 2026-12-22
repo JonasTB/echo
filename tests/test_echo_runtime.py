@@ -22,6 +22,7 @@ import echo_view as ev  # noqa: E402
 import echo_grok_usage as eg  # noqa: E402
 import echo_mascots as em  # noqa: E402
 import echo_observer as eo  # noqa: E402
+import echo_openbot as odb  # noqa: E402
 import echo_runtime as rt  # noqa: E402
 import echo_stream as es  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -237,7 +238,7 @@ class Lifecycle(unittest.TestCase):
         self.usb.present = False
         with mock.patch.object(es, "session", side_effect=AssertionError("renderizou sem tela")), \
                 mock.patch.object(ev, "render_mascot_view", side_effect=AssertionError("render")), \
-                mock.patch.object(eo, "_read_openbot", side_effect=AssertionError("SQLite")):
+                mock.patch.object(odb, "_read_openbot", side_effect=AssertionError("SQLite")):
             self.start()
             self.assertTrue(wait_for(lambda: self.usb.enumerations >= 4))
             self.assertLess(self.stopped(), 1.0)

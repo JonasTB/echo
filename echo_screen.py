@@ -11,7 +11,7 @@ import types
 from pathlib import Path
 from typing import Dict, List, Optional
 
-import echo_observer as eo
+import echo_openbot as odb
 
 OMBRO_COMMIT = "f48d6a44bbb059930d7a136ab64c4a6363cdff53"
 OMBRO_PINS = {   # SHA-256 dos arquivos do Ombro nessa referência
@@ -85,7 +85,7 @@ def start(args, err, ombro=None):
     cid = args.channel_id
     try:
         ombro = ombro or load_ombro(args.ombro_dir)
-        gen0, (channel, lead, members) = eo._read_openbot(eo._roster_query(("id", cid)))
+        gen0, (channel, lead, members) = odb._read_openbot(odb._roster_query(("id", cid)))
         ids = [m[0] for m in members]
         tela = acquire_screen(ombro)
     except Refused as e:
@@ -94,10 +94,10 @@ def start(args, err, ombro=None):
     except PermissionError:
         print("recusado: caminho do banco do OpenBot sem os controles exigidos.", file=err)
         return 3, None
-    except eo.SourceUnavailable as e:
+    except odb.SourceUnavailable as e:
         print("INDISPONÍVEL: fonte do OpenBot (%s); nada foi assumido." % e, file=err)
         return 4, None
-    except eo.SourceError as e:
+    except odb.SourceError as e:
         print("erro: %s." % e, file=err)
         return 5, None
     return None, (tela, cid, channel, lead, members, ids, gen0)

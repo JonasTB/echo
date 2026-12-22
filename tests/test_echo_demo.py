@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import echo_demo as ed  # noqa: E402
 import echo_draw as dr  # noqa: E402
 import echo_observer as eo  # noqa: E402
+import echo_openbot as odb  # noqa: E402
 import echo_screen as sc  # noqa: E402
 import echo_view as ev  # noqa: E402
 import test_echo_observer as t  # noqa: E402
@@ -53,7 +54,7 @@ class Preview(unittest.TestCase):
     def test_preview_png_is_1280x720_without_usb_or_sqlite(self):
         png = self.d / "p.png"
         out = io.StringIO()
-        with mock.patch.object(eo, "_read_openbot", side_effect=AssertionError("SQLite")), \
+        with mock.patch.object(odb, "_read_openbot", side_effect=AssertionError("SQLite")), \
                 mock.patch.object(sc, "load_ombro", side_effect=AssertionError("USB")):
             self.assertEqual(ed.main(["--preview", str(png)], out=out), 0)
         img = Image.open(png)
@@ -265,7 +266,7 @@ class Run(unittest.TestCase):
 
     def test_dedup_cadence_one_composition_read_and_release_on_ctrl_c(self):
         real = eo._roster_query
-        with mock.patch.object(eo, "_roster_query", side_effect=real) as roster:
+        with mock.patch.object(odb, "_roster_query", side_effect=real) as roster:
             code, err, delays = self.run_usb([None, lambda: self.rb.work("a-2"), None, "stop"])
         tela = FakeTela.instances[0]
         self.assertEqual(code, 0)
@@ -301,7 +302,7 @@ class Run(unittest.TestCase):
             if item:
                 raise item
             return gen0, {}
-        with mock.patch.object(eo, "read_channel_activity", read):
+        with mock.patch.object(odb, "read_channel_activity", read):
             code, err, delays = self.run_usb([None] * 4 + ["stop"])
         tela = FakeTela.instances[0]
         self.assertEqual(code, 0)
@@ -314,7 +315,7 @@ class Run(unittest.TestCase):
     def test_database_replaced_shows_warning_instead_of_stale_composition(self):
         def read(cid, ids):
             return (0, 0), {}
-        with mock.patch.object(eo, "read_channel_activity", read):
+        with mock.patch.object(odb, "read_channel_activity", read):
             code, err, _ = self.run_usb(["stop"])
         tela = FakeTela.instances[0]
         self.assertEqual(code, 0)
@@ -326,7 +327,7 @@ class Run(unittest.TestCase):
     def test_source_error_and_unsafe_path_stop_with_codes_and_release(self):
         for exc, expected in ((eo.SourceError("evidência"), 5), (PermissionError("x"), 3)):
             FakeTela.instances.clear()
-            with mock.patch.object(eo, "read_channel_activity", side_effect=exc):
+            with mock.patch.object(odb, "read_channel_activity", side_effect=exc):
                 code, err, _ = self.run_usb([])
             self.assertEqual(code, expected)
             self.assertEqual(FakeTela.instances[0].closed, 1)
@@ -377,7 +378,7 @@ class Run(unittest.TestCase):
 
     def test_activity_query_reads_only_running_turns_of_loaded_members_and_keeps_watch_intact(self):
         self.rb.work("a-1", provider="codex")
-        gen, working = eo.read_channel_activity("chan-r", ["a-1", "a-2"])
+        gen, working = odb.read_channel_activity("chan-r", ["a-1", "a-2"])
         self.assertEqual(working, {"a-1": "codex"})
         self.assertEqual(len(gen), 2)
         self.assertEqual(eo.OPENBOT_INTERVAL_S, 0.5)                 # watch contínuo preservado
@@ -410,9 +411,9 @@ class Modules(unittest.TestCase):
             reach[m] = seen
         self.assertEqual(sorted(m for m in graph if m in reach[m]), [], "ciclo de imports")
         self.assertEqual(sorted(m for m in graph if "echo_demo" in graph[m]), [])
-        self.assertEqual(graph["echo_draw"], {"echo_observer"})
-        self.assertEqual(graph["echo_screen"], {"echo_observer"})
-        self.assertEqual(graph["echo_view"], {"echo_draw", "echo_observer", "echo_orbit", "echo_usage_base"})
+        self.assertEqual(graph["echo_draw"], {"echo_openbot"})
+        self.assertEqual(graph["echo_screen"], {"echo_openbot"})
+        self.assertEqual(graph["echo_view"], {"echo_draw", "echo_openbot", "echo_orbit", "echo_usage_base"})
         listed = next(ln for ln in (ROOT / "install.sh").read_text(encoding="utf-8").splitlines() if ln.startswith("for f in echo_"))
         missing = {m + ".py" for m in reach["echo_demo"] | {"echo_demo"}} - set(listed.split())
         self.assertEqual(sorted(missing), [], "módulos do comando echo_demo fora do instalador")
@@ -428,10 +429,29 @@ class Modules(unittest.TestCase):
 
     def test_modules_import_without_pillow(self):
         code = ("import sys; sys.modules['PIL'] = None; sys.path.insert(0, %r)\n"
-                "import echo_observer, echo_draw, echo_view, echo_screen, echo_demo, echo_runtime\n"
+                "import echo_openbot, echo_observer, echo_draw, echo_view, echo_screen, echo_demo, echo_runtime\n"
                 "assert 'echo_orbit' not in sys.modules\nprint('ok')" % str(ROOT))
         r = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=60)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "ok"), r.stderr)
+
+    def test_openbot_source_stands_alone_and_the_service_does_not_load_the_session_reader(self):
+        nodes = list(ast.walk(ast.parse((ROOT / "echo_openbot.py").read_text(encoding="utf-8"))))
+        names = {a.name for n in nodes if isinstance(n, ast.Import) for a in n.names}
+        names |= {n.module or "." for n in nodes if isinstance(n, ast.ImportFrom)}
+        self.assertEqual(sorted(n for n in names if n.split(".")[0] not in sys.stdlib_module_names), [])
+        graph = self.local_imports()
+        self.assertEqual(graph["echo_observer"], {"echo_openbot"})
+        self.assertEqual(sorted(m for m in graph if "echo_observer" in graph[m]), [])
+
+    def test_echo_observer_still_offers_the_moved_names_as_the_same_objects(self):
+        for name in ("AVATAR_HUE_HEX IDLE LINK_REQUIRED MAX_TASKS MAX_TURNS Q_AGENTS Q_LINK_COUNT Q_LINK_PAIRS ROSTER_REQUIRED "
+                     "UNKNOWN WAITING WAIT_REQUIRED WORKING SourceError SourceUnavailable _REQUIRED _activity_query _check_source "
+                     "_open_chain _read_openbot _roster_query read_channel_attention read_channel_snapshot read_openbot_snapshot "
+                     "read_openbot_turns resolve_avatar_color").split():
+            self.assertIs(getattr(eo, name), getattr(odb, name), name)
+        for name in ("BUDGET_S LINK_BUDGET_S WAIT_BUDGET_S Q_COUNT Q_ROSTER_ACTIVE _associations _connect_openbot_ro _identity "
+                     "_link_pairs read_channel_activity").split():
+            self.assertFalse(hasattr(eo, name), name)     # alvo antigo ausente: a substituição errada quebra, não passa em vão
 
 
 if __name__ == "__main__":

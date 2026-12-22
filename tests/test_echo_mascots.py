@@ -25,6 +25,7 @@ import echo_mascots as em  # noqa: E402
 import echo_orbit  # noqa: E402
 import echo_provider_usage as pu  # noqa: E402
 import echo_observer as eo  # noqa: E402
+import echo_openbot as odb  # noqa: E402
 import echo_stream as es  # noqa: E402
 import test_echo_observer as t  # noqa: E402
 from neutral_off import static_unknown  # noqa: E402
@@ -1322,7 +1323,7 @@ class Cli(unittest.TestCase):
     @needs_oa
     def test_mascot_preview_png_and_argument_rules(self):
         png = self.d / "m.png"
-        with mock.patch.object(eo, "_read_openbot", side_effect=AssertionError("SQLite")), \
+        with mock.patch.object(odb, "_read_openbot", side_effect=AssertionError("SQLite")), \
                 mock.patch.object(sc, "load_ombro", side_effect=AssertionError("USB")):
             self.assertEqual(ed.main(["--preview", str(png), "--mascots", "--at", "1.7"], out=io.StringIO()), 0)
         with Image.open(png) as shown:

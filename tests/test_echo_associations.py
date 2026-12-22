@@ -19,6 +19,7 @@ import echo_demo as ed  # noqa: E402
 import echo_view as ev  # noqa: E402
 import echo_mascots as em  # noqa: E402
 import echo_observer as eo  # noqa: E402
+import echo_openbot as odb  # noqa: E402
 import echo_stream as es  # noqa: E402
 import test_echo_observer as t  # noqa: E402
 
@@ -128,7 +129,7 @@ class Selection(Fixture):
     def test_static_mode_read_does_not_touch_tasks(self):
         self.w.execute("DROP TABLE projection_channel_tasks")
         self.rb.work("a-1")
-        self.assertEqual(eo.read_channel_activity(CID, IDS)[1], {"a-1": "codex"})
+        self.assertEqual(odb.read_channel_activity(CID, IDS)[1], {"a-1": "codex"})
 
 
 class Cap(Fixture):
@@ -187,25 +188,25 @@ class Failures(Fixture):
         for i in range(1500):
             self.pair("a-1", "a-2")
         self.w.execute("COMMIT")
-        with mock.patch.object(eo, "LINK_BUDGET_S", -1.0):
+        with mock.patch.object(odb, "LINK_BUDGET_S", -1.0):
             self.assert_local("interrompido")
-        real = eo._link_pairs
+        real = odb._link_pairs
 
         def late(*a):
             result = real(*a)
             time.sleep(0.12)
             return result
-        with mock.patch.object(eo, "_link_pairs", late):
+        with mock.patch.object(odb, "_link_pairs", late):
             self.assert_local("terminou tarde")
 
     def test_global_budget_exhausted_during_the_link_step_is_not_a_local_failure(self):
-        real = eo._link_pairs
+        real = odb._link_pairs
 
         def slow(*a):
             result = real(*a)
-            time.sleep(eo.BUDGET_S + 0.05)
+            time.sleep(odb.BUDGET_S + 0.05)
             return result
-        with mock.patch.object(eo, "_link_pairs", slow), self.assertRaises(eo.SourceUnavailable):
+        with mock.patch.object(odb, "_link_pairs", slow), self.assertRaises(eo.SourceUnavailable):
             self.read()
 
     def acquirer(self, read=None):
@@ -217,7 +218,7 @@ class Failures(Fixture):
         acq.step()
         self.assertEqual((slot.get().links, slot.get().links_off), ((("a-1", "a-2", False),), False))
         self.task("a-1", raw="{")
-        with mock.patch.object(eo, "_link_pairs", wraps=eo._link_pairs) as calls:
+        with mock.patch.object(odb, "_link_pairs", wraps=odb._link_pairs) as calls:
             self.assertTrue(acq.step())
         snap = slot.get()
         self.assertEqual((snap.working, snap.banner, snap.fatal, snap.links, snap.links_off, snap.providers),

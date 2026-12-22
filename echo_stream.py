@@ -19,7 +19,7 @@ from typing import Callable, Dict, FrozenSet, List, Optional, Tuple
 
 import echo_capture as ec
 import echo_mascots as em
-import echo_observer as eo
+import echo_openbot as odb
 import echo_screen as sc
 import echo_view as ev
 
@@ -70,7 +70,7 @@ class Acquirer(threading.Thread):
         super().__init__(name="echo-acquirer", daemon=True)
         self.reload = reload
         self.cid, self.ids, self.gen0, self.interval, self.slot, self.stop_event = cid, ids, gen0, interval, slot, stop
-        self.read, self.clock, self.hub = read or eo.read_channel_attention, clock, hub
+        self.read, self.clock, self.hub = read or odb.read_channel_attention, clock, hub
         self.wall = wall
         self.starts: List[float] = []     # instante (monotônico) em que cada leitura começou
         self.fails = 0
@@ -113,7 +113,7 @@ class Acquirer(threading.Thread):
                 if self.hub:
                     snap = replace(snap, rev=self.hub.source_ok(_visual(snap)))
                 self.slot.put(snap)
-        except eo.SourceUnavailable:
+        except odb.SourceUnavailable:
             self._invalidate()
             self.fails += 1
             self.slot.put(Snapshot(frozenset(), "FONTE INDISPONÍVEL: dados anteriores ocultados"))
@@ -121,7 +121,7 @@ class Acquirer(threading.Thread):
             self._invalidate()
             self.slot.put(Snapshot(frozenset(), fatal=3, message="recusado: caminho do banco do OpenBot sem os controles exigidos."))
             return False
-        except eo.SourceError as e:
+        except odb.SourceError as e:
             self._invalidate()
             self.slot.put(Snapshot(frozenset(), fatal=5, message="erro: %s." % e))
             return False

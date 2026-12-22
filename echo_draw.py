@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
-import echo_observer as eo
+import echo_openbot as odb
 
 try:
     from PIL import Image, ImageFont
@@ -79,12 +79,12 @@ def _fit(draw, text: str, font, width: int) -> str:
 
 def state_label(state: Optional[str]) -> str:
     """Texto exibido do estado de um membro."""
-    return "ESPERANDO VOCÊ" if state == eo.WAITING else state or "—"
+    return "ESPERANDO VOCÊ" if state == odb.WAITING else state or "—"
 
 
 def waiting_note(members) -> str:
     """Prefixo do resumo do cabeçalho; vazio quando ninguém espera."""
-    n = sum(1 for m in members if m.state == eo.WAITING)
+    n = sum(1 for m in members if m.state == odb.WAITING)
     return "%d ESPERANDO VOCÊ" % n if n else ""
 
 

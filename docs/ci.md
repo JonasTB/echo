@@ -19,7 +19,7 @@ Installer tests run inside the suite, against a fake `launchctl` and temporary d
 
 ## Changing an expectation
 
-`ci/expected.json` holds the case count, the per-module counts, the allowed skips (empty), the Python version, and the Ombro commit. The Ombro commit also appears as `ref:` in the workflow; a self-test fails if the two differ. A change to any of these is a reviewed edit, never an automatic one. The driver hashes live only in `echo_demo.py`, and the wheel pins only in `requirements-demo.txt`.
+`ci/expected.json` holds the case count, the per-module counts, the allowed skips (empty), the Python version, and the Ombro commit. The Ombro commit also appears as `ref:` in the workflow; a self-test fails if the two differ. A change to any of these is a reviewed edit, never an automatic one. The driver hashes live only in `echo_screen.py`, and the wheel pins only in `requirements-demo.txt`.
 
 ## Coverage
 

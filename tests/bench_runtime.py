@@ -120,7 +120,7 @@ def active(a):
 
 
 def idle(a):
-    import echo_observer as eo
+    import echo_openbot as odb
     import echo_runtime as rt
     import echo_view as ev
     from test_echo_runtime import Source, Usb
@@ -134,7 +134,7 @@ def idle(a):
     log = rt.Log(Path(tmp) / "logs" / "echo.log")
     service = rt.Service(args, log, stop, usb.ombro, read=src.read, roster=src.roster)
     boom = AssertionError("trabalho proibido sem tela")
-    forbidden = [mock.patch.object(ev, "render_mascot_view", side_effect=boom), mock.patch.object(eo, "_read_openbot", side_effect=boom)]
+    forbidden = [mock.patch.object(ev, "render_mascot_view", side_effect=boom), mock.patch.object(odb, "_read_openbot", side_effect=boom)]
     for f in forbidden:
         f.start()
     try:

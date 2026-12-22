@@ -28,7 +28,7 @@ import echo_capture as ec
 import echo_agy_usage as ea
 import echo_codex_usage as ecx
 import echo_grok_usage as eg
-import echo_observer as eo
+import echo_openbot as odb
 import echo_opencode_usage as eoc
 import echo_screen as sc
 import echo_stream as es
@@ -173,9 +173,9 @@ def classify(ombro):
 
 
 SOURCE_BANNERS = {
-    eo.SourceUnavailable: "FONTE INDISPONÍVEL: dados anteriores ocultados",
+    odb.SourceUnavailable: "FONTE INDISPONÍVEL: dados anteriores ocultados",
     PermissionError: "FONTE RECUSADA: controles do caminho do banco",
-    eo.SourceError: "FONTE COM ERRO: dados anteriores ocultados",
+    odb.SourceError: "FONTE COM ERRO: dados anteriores ocultados",
 }
 
 
@@ -184,7 +184,7 @@ class Service:
                  read: Optional[Callable] = None, roster: Optional[Callable] = None, usage=None):
         self.usage = usage          # consulta da franquia Grok e/ou Antigravity (ou None): só trabalha enquanto o Echo tem a tela
         self.args, self.log, self.stop, self.ombro, self.clock, self.read = args, log, stop, ombro, clock, read
-        self.roster = roster or (lambda cid: eo._read_openbot(eo._roster_query(("id", cid))))
+        self.roster = roster or (lambda cid: odb._read_openbot(odb._roster_query(("id", cid))))
         self._last = None
         self.counts = {}
 
@@ -212,7 +212,7 @@ class Service:
         while not self.stop.is_set():
             try:
                 gen0, (channel, lead, members) = self.roster(self.args.channel_id)
-            except (eo.SourceUnavailable, PermissionError, eo.SourceError) as e:
+            except (odb.SourceUnavailable, PermissionError, odb.SourceError) as e:
                 kind = next(k for k in SOURCE_BANNERS if isinstance(e, k))
                 self.note(("fonte", kind), "fonte do OpenBot indisponível; aviso na tela, nova tentativa em até 5 s")
                 if shown != kind:
