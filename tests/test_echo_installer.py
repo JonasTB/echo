@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -730,6 +732,180 @@ class Installer(unittest.TestCase):
         self.assertTrue(relaunch(2) and relaunch(6) and relaunch(-9))                  # saída inesperada: relança
         self.assertFalse(relaunch(0))                                                  # SIGTERM tratado (0): não relança
         self.assertGreaterEqual(data["ThrottleInterval"], 10)                          # intervalo mínimo nominal entre lançamentos
+
+
+class StatusVerbose(unittest.TestCase):
+    """CP 026-A1: `echoctl status --verbose`. launchctl FALSO e echo.log sintético; o echoctl é o real, em processo próprio."""
+    STAMP = "2020-01-02T03:04:05-0300 "
+    CANARY = "sk-CANARIO-7f3a /Users/canario/segredo conversa-privada"
+    PLAIN = {"não instalado": (4, "", "echoctl: Echo não instalado.\n"), "parado": (3, "Echo instalado, parado.\n", ""),
+             "ativo": (0, "Echo ativo.\n", ""),
+             "aguardando": (0, "Echo carregado, aguardando o launchd iniciar o processo.\n", "")}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="echo-status-")
+        self.addCleanup(tmp.cleanup)
+        self.t = Path(os.path.realpath(tmp.name))
+        self.log = self.t / "home" / "logs" / "echo.log"
+        self.log.parent.mkdir(parents=True)
+        self.log.parent.chmod(0o700)
+        self.agents = self.t / "agents"
+        self.agents.mkdir()
+        self.fake = self.t / "launchctl"
+        self.scenario("ativo")
+
+    def scenario(self, name, code=None, text=None):
+        plist = self.agents / "local.echo.runtime.plist"
+        plist.unlink(missing_ok=True)
+        if name != "não instalado":
+            plist.write_text("<plist>%s</plist>" % self.CANARY)
+        rc, body = {"parado": (113, "Could not find service"), "aguardando": (0, "\tstate = spawn scheduled"),
+                    "ativo": (0, "\tstate = running\n\tpid = 4242")}.get(name, (64, ""))
+        (self.t / "answer").write_text("%s\n\tprogram = %s\n" % (body if text is None else text, self.CANARY))
+        self.fake.write_text("#!/bin/sh\necho \"$*\" >> '%s/calls'\ncat '%s/answer'\necho '%s' >&2\nexit %d\n"
+                             % (self.t, self.t, self.CANARY, rc if code is None else code))
+        self.fake.chmod(0o755)
+
+    def status(self, *args):
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.t), "ECHO_HOME": str(self.t / "home"), "ECHO_GUI_UID": "501",
+               "ECHO_LAUNCH_AGENTS": str(self.agents), "ECHO_LAUNCHCTL": str(self.fake), "PYTHONIOENCODING": "utf-8"}
+        r = subprocess.run([sys.executable, "-B", str(ROOT / "echoctl"), *(args or ("status", "--verbose"))], env=env,
+                           capture_output=True, timeout=60)
+        return r.returncode, r.stdout.decode("utf-8"), r.stderr.decode("utf-8")
+
+    def put(self, *events, stamp=STAMP):
+        self.log.write_text("".join("%s%s\n" % (stamp, e) for e in events), encoding="utf-8")
+
+    def facts(self, out):
+        return [ln.split(": ", 1)[1] for ln in out.split("Serviço agora:\n")[1].split("\n\n")[0].splitlines()]
+
+    def events(self, out):
+        """Provedor -> último evento mostrado; confere de passagem que o estado atual nunca é afirmado."""
+        rows = out.split("estado atual):\n")[1].splitlines()
+        self.assertEqual([r.strip() for r in rows[::3]], ["Grok", "Antigravity", "Codex", "OpenCode Go"])
+        self.assertEqual(rows[2::3], ["    estado atual: sem informação"] * 4)
+        return {n.strip(): e.split("registrado: ", 1)[1] for n, e in zip(rows[::3], rows[1::3])}
+
+    NOTHING = dict.fromkeys(("Grok", "Antigravity", "Codex", "OpenCode Go"), "sem informação")
+
+    def test_plain_output_and_codes_are_exact_and_verbose_only_appends(self):
+        self.put("consumo Grok: disponível")
+        for name, plain in self.PLAIN.items():
+            with self.subTest(name):
+                self.scenario(name)
+                self.assertEqual(self.status("status"), plain)
+                (self.t / "calls").unlink(missing_ok=True)
+                rc, out, err = self.status()
+                self.assertEqual((rc, out[:len(plain[1])], err), plain)
+                self.assertTrue(out[len(plain[1]):].startswith("\nServiço agora:\n"))
+                calls = (self.t / "calls").read_text().splitlines() if (self.t / "calls").exists() else []
+                self.assertEqual(calls, [] if name == "não instalado" else ["print gui/501/local.echo.runtime"])
+
+    def test_verbose_exists_only_in_status(self):
+        for cmd in ("start", "stop", "restart", "logs", "screenshot", "capture"):
+            with self.subTest(cmd):
+                rc, out, err = self.status(cmd, "--verbose")
+                self.assertEqual((rc, out, "unrecognized arguments" in err), (2, "", True))
+        self.assertFalse((self.t / "calls").exists())
+
+    def test_service_facts_need_proof(self):
+        unknown = "sem informação"
+        for name, code, text, want in (
+                ("ativo", None, None, ["encontrado", "encontrado", "em execução"]),
+                ("aguardando", None, None, ["encontrado", "encontrado", unknown]),
+                ("ativo", None, "\tstate = running", ["encontrado", "encontrado", unknown]),              # sem pid
+                ("ativo", None, "\targ = state = running\n\tpid = 1", ["encontrado", "encontrado", unknown]),
+                ("parado", None, None, ["encontrado", "não encontrado", unknown]),
+                ("ativo", 1, None, ["encontrado", unknown, unknown]),                                    # o launchctl falhou
+                ("não instalado", None, None, ["ausente ou recusado", unknown, unknown])):
+            with self.subTest(name=name, code=code, text=text):
+                self.scenario(name, code, text)
+                self.assertEqual(self.facts(self.status()[1]), want + ["ausente"])
+
+    def test_every_event_the_collectors_write_has_a_fixed_label(self):
+        import echo_agy_usage as ea
+        import echo_codex_usage as ecx
+        import echo_grok_usage as eg
+        import echo_opencode_usage as eoc
+        import echo_runtime as er
+        ctl = types.ModuleType("echoctl_status")
+        exec(compile((ROOT / "echoctl").read_text(encoding="utf-8"), "echoctl", "exec"), ctl.__dict__)
+        base = {eg.NOTE_OK, eg.NOTE_FAILED, eg.NOTE_TIMEOUT, eg.NOTE_INVALID}
+        cli = base | {eg.NOTE_MISSING}                                             # o OpenCode Go nunca grava NOTE_MISSING
+        notes = {"consumo Grok: ": cli | {eg.NOTE_NO_PLAN}, ea.AgyUsage.LABEL: cli | {ea.NOTE_NO_DATA},
+                 ecx.CodexUsage.LABEL: cli | {ecx.NOTE_NO_DATA},
+                 eoc.OpenCodeUsage.LABEL: base | {eoc.NOTE_NO_KEY, eoc.NOTE_DENIED, eoc.NOTE_NO_PLAN}}
+        self.assertEqual({"consumo %s: " % n: set(e) for n, e in ctl.PROVIDER_EVENTS.items()}, notes)
+        for prefix, known in notes.items():
+            name = prefix[len("consumo "):-2]
+            for note in known:
+                self.assertEqual(ctl.last_events([self.STAMP + prefix + note]), {name: ctl.PROVIDER_EVENTS[name][note]})
+        log = er.Log(self.log)                                                     # o formato vem do gravador real
+        log.line(eoc.OpenCodeUsage.LABEL + eoc.NOTE_NO_KEY)
+        log.line(eoc.OpenCodeUsage.LABEL + eg.NOTE_MISSING)                         # sem origem no coletor: não substitui o evento real
+        self.assertEqual(self.events(self.status()[1]), {**self.NOTHING, "OpenCode Go": "integração desligada: sem chave no Porta-chaves"})
+        eoc.OpenCodeUsage(log=log.line, security=str(self.t / "ausente")).poll(threading.Event())     # coletor real, executável ausente
+        self.assertEqual(self.events(self.status()[1]), {**self.NOTHING, "OpenCode Go": "falha: consulta não concluída"})
+
+    def test_last_event_per_provider_is_history_without_time_or_current_state(self):
+        self.put("consumo Grok: indisponível (tempo esgotado)", "consumo Codex: disponível", "consumo Grok: disponível",
+                 "consumo Codex: indisponível (sem franquia válida)", "consumo OpenCode Go: desligado (sem chave no Porta-chaves)",
+                 "consumo OpenCode Go: disponível", "tela assumida")
+        for name in ("ativo", "parado"):
+            self.scenario(name)
+            out = self.status()[1]
+            self.assertEqual(self.events(out), {
+                "Grok": "recuperação: consulta bem-sucedida depois de uma falha registrada", "Antigravity": "sem informação",
+                "Codex": "falha: resposta sem franquia válida", "OpenCode Go": "consulta bem-sucedida"})
+            self.assertNotRegex(out, r"[0-9]")                                      # nem horário, nem pid, nem percentual
+
+    def test_unknown_malformed_and_private_lines_are_ignored_and_never_shown(self):
+        good = "consumo Grok: disponível"
+        self.put("consumo Grok: indisponível (%s)" % self.CANARY, good + " " + self.CANARY, self.CANARY + " " + good,
+                 "consumo Claude: disponível", "consumo Codex: indisponível (sem dados de plano)", "consumo Grok: ", "consumo Grok: disponíve",
+                 "erro da fonte: " + self.CANARY, "recusado: " + self.STAMP + good)            # evento inteiro dentro de outra linha
+        with self.log.open("ab") as f:
+            f.write((good + "\n2020-13-02T03:04:05-0300 " + good + "\n ontem " + good + "\n").encode())
+            f.write(b"\xff\xfe\x00\x1b[31m " + good.encode() + b"\n" + (self.STAMP + good).encode()[:-1])
+        (self.log.parent / "launchd.err").write_text(self.STAMP + good + "\n" + self.CANARY + "\n", encoding="utf-8")
+        (self.log.parent / "echo.log.1").write_text(self.STAMP + good + "\n", encoding="utf-8")
+        for name, plain in self.PLAIN.items():
+            with self.subTest(name):
+                self.scenario(name)
+                rc, out, err = self.status()
+                self.assertEqual((rc, err, self.events(out)), (plain[0], plain[2], self.NOTHING))
+                for private in self.CANARY.split() + ["4242", "501", "local.echo", "\x1b", str(self.t)]:
+                    self.assertNotIn(private, out + err)
+
+    def test_degraded_log_keeps_the_exit_code_and_says_so(self):
+        target = self.t / "alheio"
+        target.write_text(self.STAMP + "consumo Grok: disponível\n", encoding="utf-8")
+        for label, make in (("ausente", lambda: None), ("vazio", self.log.touch), ("inacessível", self.log.mkdir),
+                            ("inacessível", lambda: self.log.symlink_to(target)), ("inacessível", lambda: os.mkfifo(self.log)),
+                            ("inacessível", lambda: (self.put("consumo Grok: disponível"), self.log.chmod(0)))):
+            make()
+            for name, plain in self.PLAIN.items():
+                with self.subTest(label, name=name):
+                    self.scenario(name)
+                    rc, out, err = self.status()
+                    self.assertEqual((rc, err, self.facts(out)[3], self.events(out)), (plain[0], plain[2], label, self.NOTHING))
+            if self.log.is_dir():
+                self.log.rmdir()
+            else:
+                self.log.unlink(missing_ok=True)
+
+    def test_only_the_bounded_tail_of_the_current_log_counts_and_nothing_is_written(self):
+        first, filler = "consumo Grok: disponível", "tela assumida"
+        for extra, want in ((499, "consulta bem-sucedida"), (500, "sem informação")):       # 500 linhas no máximo
+            self.put(first, *[filler] * extra)
+            self.assertEqual(self.events(self.status()[1])["Grok"], want)
+        line = (self.STAMP + first + "\n").encode()
+        for pad, want in ((64 * 1024 - len(line), "consulta bem-sucedida"), (64 * 1024 - len(line) + 1, "sem informação")):
+            self.log.write_bytes(b"lixo\n" + line + b"x" * (pad - 1) + b"\n")               # 64 KiB: a linha cortada não conta
+            self.assertEqual(self.events(self.status()[1])["Grok"], want)
+        before = {p: (p.stat().st_mtime_ns, p.stat().st_size) for p in (self.t / "home").rglob("*")}
+        self.status()
+        self.assertEqual({p: (p.stat().st_mtime_ns, p.stat().st_size) for p in (self.t / "home").rglob("*")}, before)
 
 
 if __name__ == "__main__":

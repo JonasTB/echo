@@ -58,6 +58,41 @@ Apple silicon, Python 3.11 or newer, Ombro Screen `f48d6a44`. Steps, customizati
 
 Optional shapes stay on that Mac, in `identities.json`, mode `0600`.
 
+## Diagnostics
+
+`echoctl status --verbose` adds service facts and the last event Echo logged for each provider. Synthetic example:
+
+```text
+Echo ativo.
+
+Serviço agora:
+  arquivo do serviço: encontrado
+  registro no launchd: encontrado
+  processo: em execução
+  log atual: lido
+
+Provedores (o último evento é histórico e não comprova o estado atual):
+  Grok
+    último evento registrado: consulta bem-sucedida
+    estado atual: sem informação
+  Antigravity
+    último evento registrado: falha: tempo esgotado
+    estado atual: sem informação
+  Codex
+    último evento registrado: recuperação: consulta bem-sucedida depois de uma falha registrada
+    estado atual: sem informação
+  OpenCode Go
+    último evento registrado: sem informação
+    estado atual: sem informação
+```
+
+- **History, not current state.** An old success does not prove that a provider works now, so the current state (`estado atual`) is always `sem informação` (no information). The command never contacts a provider.
+- **Only changes are logged.** A repeated result adds no line. The event is not the last query, and no time is shown.
+- **Short memory.** Only the end of the current `echo.log` is read, at most 64 KiB and 500 lines. Log rotation or many newer lines can hide an event, which then reads `sem informação`.
+- **Fixed labels.** Log text is never repeated. Unknown or damaged lines are ignored.
+
+Without `--verbose`, the output is unchanged. Exit codes are the same in both forms. Service setup and commands: [docs/install.md](docs/install.md).
+
 ## Limits
 
 No Claude Code card. No 3.5 inch panel. No Intel Mac. A missing panel or source waits 1, 2, 4, then 5 seconds.

@@ -2,7 +2,8 @@
 """Cliente e controle do Echo (só biblioteca padrão).
 Feedback visual: screenshot/capture pedem ao Echo em execução (com --capture) o quadro atual ou uma sequência curta e
 imprimem os caminhos dos PNGs. Saída: 0 ok, 1 recusado, 2 Echo não alcançado.
-Serviço (LaunchAgent do usuário): status, start, stop, restart, logs. Saída: 0 ok/ativo, 1 falha, 3 parado, 4 não instalado."""
+Serviço (LaunchAgent do usuário): status, start, stop, restart, logs. Saída: 0 ok/ativo, 1 falha, 3 parado, 4 não instalado.
+status --verbose acrescenta fatos do launchd e o último evento registrado de cada provedor (histórico, nunca o estado atual)."""
 import argparse
 import json
 import os
@@ -97,6 +98,59 @@ def show_logs(logs: Path, out, err, lines=50, now=None) -> int:
     return 0
 
 
+# Eventos que os coletores gravam no echo.log, só quando a situação muda (um teste confere com os módulos). O texto do log nunca
+# é repetido: a linha inteira precisa ser igual a um evento conhecido, e o que sai é o rótulo fixo daqui.
+NO_INFO = "sem informação"
+_OK = "consulta bem-sucedida"
+_FAULT = "falha: "
+_COMMON = {
+    "disponível": _OK,
+    "indisponível (falha na consulta)": _FAULT + "consulta não concluída",
+    "indisponível (tempo esgotado)": _FAULT + "tempo esgotado",
+    "indisponível (resposta inválida)": _FAULT + "resposta inválida",
+}
+# só quem consulta uma CLI própria grava esta; no OpenCode Go a mesma situação sai como falha na consulta
+_CLI = {**_COMMON, "indisponível (executável ausente ou recusado)": _FAULT + "executável ausente ou recusado"}
+_NO_QUOTA = {"indisponível (sem franquia válida)": _FAULT + "resposta sem franquia válida"}
+PROVIDER_EVENTS = {
+    "Grok": {**_CLI, "indisponível (sem dados de plano)": _FAULT + "resposta sem dados de plano"},
+    "Antigravity": {**_CLI, **_NO_QUOTA},
+    "Codex": {**_CLI, **_NO_QUOTA},
+    "OpenCode Go": {**_COMMON, "desligado (sem chave no Porta-chaves)": "integração desligada: sem chave no Porta-chaves",
+                    "indisponível (chave recusada)": _FAULT + "chave recusada",
+                    "indisponível (chave sem assinatura Go)": _FAULT + "chave sem assinatura Go"},
+}
+_EVENT = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-6][0-9][+-][0-9]{4} "
+                    r"consumo (Grok|Antigravity|Codex|OpenCode Go): (.+)")
+_LOG_STATE = {"ok": "lido", "vazio": "vazio", "ausente": "ausente", "inacessivel": "inacessível"}
+
+
+def last_events(lines) -> dict:
+    """Provedor -> rótulo do último evento reconhecido, na ordem do arquivo. Linha desconhecida, cortada ou malformada não conta."""
+    last = {}
+    for line in lines:
+        m = _EVENT.fullmatch(line)
+        label = PROVIDER_EVENTS[m.group(1)].get(m.group(2)) if m else None
+        if label:
+            last.setdefault(m.group(1), []).append(label)
+    return {name: "recuperação: consulta bem-sucedida depois de uma falha registrada"
+            if seen[-1] == _OK and len(seen) > 1 and seen[-2].startswith(_FAULT) else seen[-1] for name, seen in last.items()}
+
+
+def show_details(logs: Path, installed: bool, printed, out) -> None:
+    """Parte extra do status --verbose: só rótulos fixos. `printed` é a (código, saída) do launchctl print já feito, ou None."""
+    rc, text = printed or (None, "")
+    job = {0: "encontrado", 113: "não encontrado"}.get(rc, NO_INFO)          # 113: o launchd não conhece o serviço
+    alive = rc == 0 and re.search(r"^\s*state = running$", text, re.M) and re.search(r"^\s*pid = \d+$", text, re.M)
+    state, lines, _ = _tail(logs / "echo.log", LOG_TAIL_MAX_LINES)
+    events = last_events(lines)
+    print("\nServiço agora:\n  arquivo do serviço: %s\n  registro no launchd: %s\n  processo: %s\n  log atual: %s" % (
+        "encontrado" if installed else "ausente ou recusado", job, "em execução" if alive else NO_INFO, _LOG_STATE[state]), file=out)
+    print("\nProvedores (o último evento é histórico e não comprova o estado atual):", file=out)
+    for name in PROVIDER_EVENTS:
+        print("  %s\n    último evento registrado: %s\n    estado atual: %s" % (name, events.get(name, NO_INFO), NO_INFO), file=out)
+
+
 def _run_launchctl(argv):
     """Executa o launchctl (ECHO_LAUNCHCTL só em ensaio isolado). Devolve (código, saída)."""
     tool = os.environ.get("ECHO_LAUNCHCTL") or "/bin/launchctl"
@@ -116,7 +170,8 @@ def _seconds(name, default):
     return value if 0 <= value <= 3600 else default
 
 
-def service(cmd, out, err, runner=_run_launchctl, lines=50, sleep=time.sleep, wait_s=None) -> int:
+def service(cmd, out, err, runner=_run_launchctl, lines=50, sleep=time.sleep, wait_s=None,
+            verbose=False) -> int:
     """Controle do serviço sem sudo e sem tocar no feedback visual: stop é bootout (a captura volta com o serviço)."""
     home = ec.echo_home()
     agents = Path(os.environ.get("ECHO_LAUNCH_AGENTS") or Path.home() / "Library" / "LaunchAgents")
@@ -136,15 +191,17 @@ def service(cmd, out, err, runner=_run_launchctl, lines=50, sleep=time.sleep, wa
         return pid.group(1) if rc == 0 and pid and re.search(r"^\s*state = running$", text, re.M) else None
     if not plist.is_file() or plist.is_symlink():
         print("echoctl: Echo não instalado.", file=err)
+        if cmd == "status" and verbose:
+            show_details(home / "logs", False, None, out)
         return 4
     if cmd == "status":
         rc, text = runner(["print", target])
-        if rc != 0:
-            print("Echo instalado, parado.", file=out)
-            return 3
         running = "state = running" in text
-        print("Echo ativo." if running else "Echo carregado, aguardando o launchd iniciar o processo.", file=out)
-        return 0
+        print("Echo instalado, parado." if rc != 0 else "Echo ativo." if running else
+              "Echo carregado, aguardando o launchd iniciar o processo.", file=out)
+        if verbose:
+            show_details(home / "logs", True, (rc, text), out)
+        return 3 if rc != 0 else 0
     if cmd in ("stop", "restart"):
         if loaded():
             rc, _ = runner(["bootout", target])
@@ -193,7 +250,9 @@ def main(argv=None, out=None, err=None, connector=connect, runner=_run_launchctl
     p = argparse.ArgumentParser(prog="echoctl", description="Captura o quadro aceito pelo driver do Echo.")
     p.add_argument("--root", type=Path, help="diretório do socket (padrão: o do Echo; usado pelo ensaio sintético)")
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name, text in (("status", "estado do serviço"), ("start", "inicia o serviço"), ("stop", "para o serviço"),
+    st = sub.add_parser("status", help="estado do serviço")
+    st.add_argument("--verbose", action="store_true", help="acrescenta o último evento registrado de cada provedor (histórico)")
+    for name, text in (("start", "inicia o serviço"), ("stop", "para o serviço"),
                        ("restart", "reinicia o serviço")):
         sub.add_parser(name, help=text)
     lg = sub.add_parser("logs", help="últimas linhas do log do serviço")
@@ -204,7 +263,8 @@ def main(argv=None, out=None, err=None, connector=connect, runner=_run_launchctl
     cap.add_argument("--fps", type=float, default=2.0)
     args = p.parse_args(argv)
     if args.cmd in ("status", "start", "stop", "restart", "logs"):
-        return service(args.cmd, out, err, runner, lines=getattr(args, "lines", 50))
+        return service(args.cmd, out, err, runner, lines=getattr(args, "lines", 50),
+                       verbose=getattr(args, "verbose", False))
     request = {"cmd": args.cmd}
     if args.cmd == "capture":
         if not (0 < args.duration <= ec.MAX_DURATION_S and 0 < args.fps <= ec.MAX_FPS):

@@ -3,7 +3,7 @@
   "runner": {"system": "Darwin", "machine": "arm64"},
   "python": "3.14.7",
   "ombro_commit": "f48d6a44bbb059930d7a136ab64c4a6363cdff53",
-  "tests_total": 596,
+  "tests_total": 604,
   "tests_per_module": {
     "test_echo_agy_usage": 57,
     "test_echo_associations": 20,
@@ -14,7 +14,7 @@
     "test_echo_demo": 20,
     "test_echo_grok_usage": 29,
     "test_echo_identity": 17,
-    "test_echo_installer": 50,
+    "test_echo_installer": 58,
     "test_echo_logs": 11,
     "test_echo_mascots": 89,
     "test_echo_neutro": 18,
