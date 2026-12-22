@@ -214,12 +214,18 @@ class Service(Base):
         self.assertEqual([f["frame"] for f in frames], [1, 2, 2])
 
     def test_interruption_aborts_the_batch_even_if_the_source_recovers(self):
-        def blink():
-            self.hub.invalidate()
-            self.publish(self.img)
-        threading.Timer(0.1, blink).start()
-        with self.assertRaises(ec.CaptureError):
+        real_png, blinked = ec.png_bytes, []
+
+        def png_then_blink(image):
+            data = real_png(image)               # a primeira amostra já foi lida; a interrupção vem antes da segunda
+            if not blinked:
+                blinked.append(True)
+                self.hub.invalidate()
+                self.publish(self.img)
+            return data
+        with mock.patch.object(ec, "png_bytes", png_then_blink), self.assertRaises(ec.CaptureError):
             self.server.capture(3, 0.2)
+        self.assertEqual(blinked, [True])
         self.assertEqual(self.batches(), [])
 
     def test_interruption_while_writing_or_releasing_leaves_nothing(self):

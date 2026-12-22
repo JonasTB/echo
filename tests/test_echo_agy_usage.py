@@ -275,10 +275,10 @@ class Worker(AgyCli):
         self.assertTrue(self.wait_for(lambda: u.card()[0].card.state == "ok"))
         u.stop()
         self.assertEqual(u.card()[0].card.percent, 72)
-        t0 = time.monotonic()
+        first = u._last_start
         u.start()
         self.assertTrue(self.wait_for(lambda: len(self.read_pids()) == 2))
-        self.assertGreater(time.monotonic() - t0, 0.2)
+        self.assertGreaterEqual(u._last_start - first, 0.59)       # piso entre inícios; a duração da 1ª consulta não conta
         u.stop()
 
     def test_stop_during_a_query_cancels_only_its_own_child(self):

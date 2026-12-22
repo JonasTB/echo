@@ -905,10 +905,13 @@ class ConstellationRender(unittest.TestCase):
     def test_orbit_frame_fits_the_15_fps_budget_and_states_stay_pose_neutral_without_activity(self):
         view, mascots, geom = scene(members_of(6), "id00", ["id00", "id01", "id02"],
                                     links=(("id00", "id01", True), ("id01", "id02", False)))
-        start = time.perf_counter()
+        walls, cpu = [], time.thread_time()
         for k in range(30):
+            start = time.perf_counter()
             ed.render_mascot_view(view, mascots, geom, 1.0 + k / FPS)
-        self.assertLess((time.perf_counter() - start) / 30, 1 / FPS / 2)                # folga: metade do período
+            walls.append(time.perf_counter() - start)
+        self.assertLess((time.thread_time() - cpu) / 30, 1 / FPS / 2)                   # folga: metade do período; CPU deste fio, sem a fila do sistema
+        self.assertLess(min(walls), 1 / FPS / 2)                                        # e nenhum bloqueio fixo (espera, disco) em todo quadro
         idle = scene(members_of(6), "id00", [])
         a, b = (ed.render_mascot_view(idle[0], idle[1], idle[2], t) for t in (1.0, 2.7))
         self.assertIsNone(ImageChops.difference(a, b).getbbox())                        # UNKNOWN: estático e sem extras

@@ -209,11 +209,21 @@ class Cli(Base):
         proc = subprocess.Popen([sys.executable, "-u", str(ROOT / "echo_observer.py"), "--dir", str(self.d), "--watch", "--interval", "0.3"],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=e)
         lines = []
-        reader = threading.Thread(target=lambda: lines.extend(iter(proc.stdout.readline, "")), daemon=True)
+
+        def pump():
+            for line in proc.stdout:
+                lines.append(line)
+
+        def shown(text):                    # espera a saída que prova o passo anterior; o prazo só protege contra travamento
+            end = time.monotonic() + 15
+            while text not in "".join(lines) and proc.poll() is None and time.monotonic() < end:
+                time.sleep(0.01)
+        self.addCleanup(lambda: proc.poll() is None and (proc.kill(), proc.wait()))
+        reader = threading.Thread(target=pump, daemon=True)
         reader.start()
-        time.sleep(1.0)
+        shown("IDLE")
         write(self.d, pid, status="busy", statusUpdatedAt=int(time.time() * 1000))
-        time.sleep(1.0)
+        shown("IDLE -> WORKING")
         proc.send_signal(2)  # SIGINT
         proc.wait(timeout=10)
         reader.join(timeout=5)

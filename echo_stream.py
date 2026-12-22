@@ -93,7 +93,8 @@ class Acquirer(threading.Thread):
         return frozenset(aid for aid, since in self._idle.items() if now - since >= DOZE_AFTER_S)
 
     def step(self) -> bool:
-        """Uma leitura e uma publicação. False se não dá para continuar (o retrato publicado diz o código)."""
+        """Uma leitura e uma publicação. False se o retrato publicado é o último: erro fatal (ele diz o código) ou pedido de
+        releitura ao serviço, que a próxima leitura não pode sobrescrever antes de o laço de quadros o ver."""
         self.starts.append(self.clock())
         try:
             gen, working, *extra = self.read(self.cid, self.ids)
@@ -104,6 +105,7 @@ class Acquirer(threading.Thread):
                 self._invalidate()
                 self.slot.put(Snapshot(frozenset(), "FONTE MUDOU: composição pode estar defasada; reinicie o Echo",
                                        reload=self.reload))
+                return not self.reload
             else:
                 snap = Snapshot(frozenset(working), providers=ed.provider_labels(working.values()),
                                 links=tuple((a, b, False) for a, b in pairs or ()), links_off=pairs is None,

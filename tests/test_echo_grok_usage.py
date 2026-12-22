@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -145,11 +146,17 @@ class Cli(unittest.TestCase):
         self.assertFalse(any(alive(p) for p in self.read_pids()))
 
     def test_timeout_terminates_and_reaps_even_a_child_that_ignores_sigterm(self):
+        procs, real = [], subprocess.Popen
+
+        def spy(*a, **k):                   # o pid vem do Popen: o prazo pode vencer antes de o script se registrar
+            procs.append(real(*a, **k))
+            return procs[-1]
         for body in ("exec sleep 30", "trap '' TERM\nexec sleep 30"):
             t0 = time.monotonic()
-            self.fails(eg.NOTE_TIMEOUT, body, timeout=0.3)
+            with mock.patch.object(eg.subprocess, "Popen", spy):
+                self.fails(eg.NOTE_TIMEOUT, body, timeout=0.3)
             self.assertLess(time.monotonic() - t0, 3.0)
-            pid = self.read_pids()[-1]
+            pid = procs[-1].pid
             self.assertFalse(alive(pid), "filho não recolhido")
             with self.assertRaises(ChildProcessError):
                 os.waitpid(pid, os.WNOHANG)
@@ -285,16 +292,16 @@ class Worker(Cli):
         self.assertTrue(self.wait_for(lambda: u.card().state == "ok"))
         u.stop()
         self.assertEqual(u.card().percent, 72)                      # a amostra sobrevive em memória à reconexão
-        t0 = time.monotonic()
+        first = u._last_start
         u.start()
         self.assertTrue(self.wait_for(lambda: len(self.read_pids()) == 2))
-        self.assertGreater(time.monotonic() - t0, 0.2)             # piso contra rajadas com USB instável
+        self.assertGreaterEqual(u._last_start - first, 0.59)       # piso entre inícios; a duração da 1ª consulta não conta (rajadas com USB instável)
         u.stop()
         time.sleep(0.7)
         t0 = time.monotonic()
         u.start()
         self.assertTrue(self.wait_for(lambda: len(self.read_pids()) == 3))
-        self.assertLess(time.monotonic() - t0, 0.5)
+        self.assertLess(u._last_start - t0, 0.5)                    # piso vencido: decide consultar já (sem medir a partida do processo)
 
     def test_stop_during_a_query_cancels_it_and_leaves_no_child(self):
         u = self.usage("exec sleep 30")

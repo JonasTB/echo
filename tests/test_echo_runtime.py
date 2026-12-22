@@ -359,6 +359,42 @@ class Lifecycle(unittest.TestCase):
         self.assertNotEqual(first.generation, self.hubs[1].generation)
         self.assertTrue(self.servers[0].closed)
 
+    def test_reread_order_is_not_lost_when_the_frame_loop_is_slower_than_the_reads(self):
+        """CP 026-A1: a leitura saudável seguinte apagava o pedido de releitura se o laço ainda estivesse no envio de um quadro."""
+        guard = 30.0                                                               # só contra deadlock; a ordem vem dos eventos
+        hold, held, release, healthy = threading.Event(), threading.Event(), threading.Event(), []
+        self.addCleanup(release.set)
+        real_read = self.src.read
+
+        def read(cid, ids):
+            result = real_read(cid, ids)
+            healthy.append(1)
+            return result
+        self.src.read = read
+
+        class Slow(self.usb.ombro.TelaTurUsb):
+            def enviar_imagem(self, img):
+                if hold.is_set() and not held.is_set():
+                    held.set()
+                    release.wait(guard)
+                return super().enviar_imagem(img)
+        self.usb.ombro.TelaTurUsb = Slow
+        self.src.working = {"h1": "claude"}                                        # animado: há sempre um próximo envio
+        self.start()
+        self.assertTrue(wait_for(lambda: self.hubs and self.hubs[0].rev > 0 and self.usb.frames > 3))
+        epoch = self.hubs[0].begin()
+        hold.set()
+        self.assertTrue(held.wait(guard))
+        self.src.read_error = eo.SourceUnavailable("simulada")
+        self.assertTrue(wait_for(lambda: not self.hubs[0].still(epoch)))
+        before = len(healthy)
+        self.src.read_error = None                                                 # com o envio ainda preso, a fonte volta e...
+        self.assertTrue(wait_for(lambda: len(healthy) - before >= 3                # ...ou leituras seguintes já publicaram por cima,
+                                 or (len(healthy) > before and not any(t.name == "echo-acquirer" for t in threading.enumerate()))))   # ou o pedido foi o último retrato
+        release.set()
+        self.assertTrue(wait_for(lambda: len(self.hubs) == 2), "o pedido de releitura se perdeu")
+        self.assertEqual((self.src.roster_calls, self.usb.releases), (2, 0))
+
     def test_changed_source_generation_rereads_composition(self):
         self.start()
         self.assertTrue(wait_for(lambda: self.usb.frames >= 1 and self.hubs))
@@ -461,10 +497,10 @@ class Lifecycle(unittest.TestCase):
 
         def fake_run(args, err, ombro=None):
             started.set()
+            threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGTERM)).start()   # só com o tratador já instalado
             time.sleep(5)                                                          # só um SIGTERM o interrompe
             return 99
         args = ["--usb", "--mascots", "--channel-id", "c", "--ombro-dir", "/x", "--screen-released"]
-        threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGTERM)).start()
         with mock.patch.object(es, "run", fake_run):
             t0 = time.monotonic()
             self.assertEqual(ed.main(args, out=io.StringIO()), 0)
