@@ -237,6 +237,62 @@ class Failures(Fixture):
         self.assertIn("FONTE MUDOU", slot.get().banner)
         self.assertEqual((slot.get().working, slot.get().links), (frozenset(), ()))
 
+    def invalid_turn(self, tid):
+        self.w.execute("BEGIN")
+        self.w.execute("INSERT INTO projection_turns(turn_id, thread_id, status) VALUES(?, 'th-x', 'running')", (tid,))
+        self.w.execute("INSERT INTO projection_threads(thread_id, agent_id, active_turn_id) VALUES('th-x', 'a-1', ?)", (tid,))
+        self.w.execute("INSERT INTO projection_channel_contexts(thread_id, agent_id, channel_id) VALUES('th-x', 'a-1', ?)", (CID,))
+        self.w.execute("COMMIT")
+
+    def repair(self):
+        self.w.execute("BEGIN")
+        for table in ("projection_turns", "projection_threads", "projection_channel_contexts"):
+            self.w.execute("DELETE FROM %s WHERE thread_id = 'th-x'" % table)
+        self.w.execute("COMMIT")
+
+    def test_invalid_turn_id_hides_the_previous_picture_and_the_same_session_recovers(self):
+        slot, acq = self.acquirer()
+        good = (frozenset({"a-1"}), (("a-1", "a-2", False),), None, None)
+
+        def shown():
+            snap = slot.get()
+            return snap.working, snap.links, snap.banner, snap.fatal
+        self.assertTrue(acq.step())
+        self.assertEqual(shown(), good)
+        for tid in (b"\x01", None):
+            with self.subTest(tid=tid):
+                self.invalid_turn(tid)
+                for fails in (1, 2):
+                    self.assertTrue(acq.step())                       # continua tentando, com recuo
+                    self.assertEqual((shown(), acq.fails), ((frozenset(), (), "FONTE INDISPONÍVEL: dados anteriores ocultados", None), fails))
+                    self.assertGreater(acq.delay(), 1.0)
+                self.repair()
+                self.assertTrue(acq.step())
+                self.assertEqual((shown(), acq.fails, acq.delay()), (good, 0, 1.0))
+
+    def test_acquirer_thread_survives_an_invalid_turn_id_and_recovers(self):
+        slot, stop = es.Latest(), threading.Event()
+        acq = es.Acquirer(CID, IDS, self.gen0, 0.02, slot, stop)
+        self.addCleanup(acq.join, 10)
+        self.addCleanup(stop.set)
+
+        def wait_for(condition, label):
+            deadline = time.monotonic() + 10
+            while not (slot.get() and condition(slot.get())):
+                self.assertTrue(acq.is_alive(), "a thread de aquisição morreu: " + label)
+                self.assertLess(time.monotonic(), deadline, label)
+                time.sleep(0.005)
+
+        def healthy(snap):
+            return snap.working == {"a-1"} and snap.banner is None
+        acq.start()
+        wait_for(healthy, "primeiro retrato")
+        self.invalid_turn(b"\x01")
+        wait_for(lambda snap: snap.banner and not snap.working, "retrato antigo ocultado")
+        self.repair()
+        wait_for(healthy, "recuperação")
+        self.assertTrue(acq.is_alive())
+
 
 @unittest.skipUnless(em.available(), "pacote mascotinhos ausente (venv isolada do Echo)")
 class Frame(Fixture):

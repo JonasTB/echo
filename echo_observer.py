@@ -223,10 +223,15 @@ _PROVIDERS = {"claude": "claude", "codex": "codex", "opencode": "opencode", "gro
               "gemini": "gemini/antigravity", "antigravity": "gemini/antigravity"}
 _OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+# NULL e BLOB somem das contagens e junções abaixo ou misturam tipos na ordenação; por isso a pergunta é direta e vem antes.
+Q_BAD_TURN_ID = "SELECT EXISTS (SELECT 1 FROM projection_turns WHERE status = 'running' AND typeof(turn_id) <> 'text')"
 Q_COUNT = "SELECT COUNT(DISTINCT turn_id) FROM projection_turns WHERE status = 'running'"
 Q_ORPHAN = ("SELECT COUNT(DISTINCT t.turn_id) FROM projection_turns t WHERE t.status = 'running' "
             "AND NOT EXISTS (SELECT 1 FROM projection_threads th WHERE th.active_turn_id = t.turn_id AND th.thread_id = t.thread_id)")
-Q_TURNS = ("SELECT t.turn_id, ps.provider, json_extract(a.agent_json, '$.name'), json_extract(c.channel_json, '$.name') "
+Q_TURNS = ("SELECT t.turn_id, ps.provider, "
+           # Só nome textual sai do banco; JSON malformado continua sendo erro de leitura (json_type também o recusa).
+           "CASE WHEN json_type(a.agent_json, '$.name') = 'text' THEN json_extract(a.agent_json, '$.name') END, "
+           "CASE WHEN json_type(c.channel_json, '$.name') = 'text' THEN json_extract(c.channel_json, '$.name') END "
            "FROM projection_turns t "
            "JOIN projection_threads th ON th.active_turn_id = t.turn_id AND th.thread_id = t.thread_id "
            "LEFT JOIN projection_agents a ON a.agent_id = th.agent_id "
@@ -290,11 +295,22 @@ def _check_source(conn: sqlite3.Connection, required: Dict[str, Tuple[str, ...]]
             raise SourceError("esquema incompatível")
 
 
+def _check_turn_ids(conn: sqlite3.Connection) -> None:
+    """Todo turno running precisa de ID textual; sem isso não há retrato honesto (nem WORKING, nem ausência de turnos).
+
+    SourceUnavailable é deliberado: este retrato não serve agora, então o painel oculta o anterior e segue tentando.
+    Não afirma que a causa seja passageira.
+    """
+    if conn.execute(Q_BAD_TURN_ID).fetchone()[0]:
+        raise SourceUnavailable("retrato inutilizável: turno em execução com ID ausente ou não textual")
+
+
 def _query_openbot(conn: sqlite3.Connection, check: Callable[[], None]) -> List[Tuple[str, str, str, str]]:
     """Contagem e projeção na MESMA transação de leitura (mesmo snapshot)."""
     conn.execute("BEGIN")
     try:
         _check_source(conn, _REQUIRED)
+        _check_turn_ids(conn)
         check()
         total = conn.execute(Q_COUNT).fetchone()[0]
         if total > MAX_TURNS:
@@ -382,7 +398,8 @@ Q_ROSTER_BY_ID = "SELECT channel_id FROM projection_channels WHERE channel_id = 
 Q_ROSTER_BY_NAME = ("SELECT channel_id FROM projection_channels "
                     "WHERE json_valid(channel_json) AND json_extract(channel_json, '$.name') = ? LIMIT 2")
 Q_ROSTER_VALID = "SELECT json_valid(channel_json) FROM projection_channels WHERE channel_id = ?"
-Q_ROSTER_HEAD = ("SELECT json_extract(channel_json, '$.name'), json_type(channel_json, '$.members'), "
+Q_ROSTER_HEAD = ("SELECT CASE WHEN json_type(channel_json, '$.name') = 'text' THEN json_extract(channel_json, '$.name') END, "
+                 "json_type(channel_json, '$.members'), "
                  "json_array_length(channel_json, '$.members'), json_type(channel_json, '$.leadAgentId'), "
                  "json_extract(channel_json, '$.leadAgentId') FROM projection_channels WHERE channel_id = ?")
 Q_ROSTER_MEMBERS = ("SELECT m.type, CASE WHEN m.type = 'object' THEN json_type(m.value, '$.agentId') END, "
@@ -400,7 +417,8 @@ Q_ROSTER_ACTIVE = ("SELECT th.agent_id, t.turn_id, ps.provider FROM projection_t
 AVATAR_HUE_HEX = {0: "#e8483f", 30: "#f08a24", 55: "#f0b429", 100: "#8ece34", 150: "#3ecf8e",
                   185: "#2fbfa0", 215: "#3b93f0", 245: "#5d67ee", 280: "#8b5cf6", 320: "#e152b0"}
 _HEX = re.compile(r"#[0-9a-f]{6}")
-Q_AGENTS = ("SELECT agent_id, CASE WHEN json_valid(agent_json) THEN json_extract(agent_json, '$.name') END, model, typeof(model), "
+Q_AGENTS = ("SELECT agent_id, CASE WHEN json_valid(agent_json) AND json_type(agent_json, '$.name') = 'text' "
+            "THEN json_extract(agent_json, '$.name') END, model, typeof(model), "
             "CASE WHEN json_valid(agent_json) THEN json_type(agent_json, '$.avatarColor') END, "
             "CASE WHEN json_valid(agent_json) AND json_type(agent_json, '$.avatarColor') = 'text' "
             "THEN substr(json_extract(agent_json, '$.avatarColor'), 1, 16) END, "
@@ -430,6 +448,7 @@ def _roster_query(selector: Tuple[str, str]):
         conn.execute("BEGIN")
         try:
             _check_source(conn, ROSTER_REQUIRED)
+            _check_turn_ids(conn)
             check()
             kind, value = selector
             found = conn.execute(Q_ROSTER_BY_ID if kind == "id" else Q_ROSTER_BY_NAME, (value,)).fetchall()
@@ -614,6 +633,7 @@ def _activity_query(cid: str, ids: List[str], links: bool = False, attention: bo
         try:
             _check_source(conn, {k: ROSTER_REQUIRED[k] for k in (
                 "projection_turns", "projection_threads", "projection_channel_contexts", "projection_provider_sessions")})
+            _check_turn_ids(conn)
             check()
             active = conn.execute(Q_ROSTER_ACTIVE, (cid,)).fetchall()
             check()

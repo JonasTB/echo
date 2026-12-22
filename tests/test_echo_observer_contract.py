@@ -276,6 +276,19 @@ class Values(Contract):
                 name, _, members = roster()
                 self.assertEqual((name, members[0][:2], members[0][4]), ("UNKNOWN", ("a-1", "UNKNOWN"), eo.WORKING))
 
+    def test_structured_names_never_reach_the_output_and_keep_the_turn(self):
+        for value in ({"interno": SECRET}, [SECRET], {}, []):
+            with self.subTest(value=value):
+                self.w.execute("UPDATE projection_agents SET agent_json = ? WHERE agent_id = 'a-1'", (json.dumps({"name": value}),))
+                self.w.execute("UPDATE projection_channels SET channel_json = json_set(channel_json, '$.name', json(?))", (json.dumps(value),))
+                self.assertEqual(turns(), [("codex", "UNKNOWN", "UNKNOWN")])
+                name, lead, members = roster()
+                self.assertEqual((name, lead, members[0][:2], members[0][3:5]), ("UNKNOWN", "a-1", ("a-1", "UNKNOWN"), ("codex", eo.WORKING)))
+                self.assertEqual(attention(), (WORKING, PAIRS, WAITING))
+                for code, out, err in (self.rb.ob.run_ob(), self.rb.run_r("--channel-id", CID)):
+                    self.assertEqual((code, err), (0, ""))
+                    self.assertNotIn(SECRET, out)
+
     def test_corrupt_agent_profile_is_isolated_in_the_roster_and_explicit_in_the_turn_listing(self):
         healthy = roster()[2]
         for raw in ("{quebrado", b"\xff\x00"):
@@ -302,6 +315,65 @@ class Values(Contract):
             with self.subTest(reader=reader.__name__), self.assertRaises(eo.SourceUnavailable) as caught:
                 reader()
             self.assertNotIn(SECRET, str(caught.exception))
+
+
+class TurnIds(Contract):
+    """Turno running sem ID textual: nenhuma leitura devolve retrato, e a causa é dita."""
+
+    def turn(self, tid, status="running", linked=True):
+        self.w.execute("INSERT INTO projection_turns(turn_id, thread_id, status) VALUES(?, 'th-x', ?)", (tid, status))
+        if linked:
+            self.w.execute("INSERT INTO projection_threads(thread_id, agent_id, active_turn_id) VALUES('th-x', 'a-1', ?)", (tid,))
+            self.w.execute("INSERT INTO projection_channel_contexts(thread_id, agent_id, channel_id) VALUES('th-x', 'a-1', ?)", (CID,))
+
+    def drop(self):
+        for table in ("projection_turns", "projection_threads", "projection_channel_contexts"):
+            self.w.execute("DELETE FROM %s WHERE thread_id = 'th-x'" % table)
+
+    def test_invalid_running_id_makes_every_reading_unavailable_with_its_cause_and_repair_restores_it(self):
+        healthy = self.everything()
+        for tid in (None, b"\x01", b"rt-1", SECRET.encode()):
+            for linked in (True, False):
+                self.turn(tid, linked=linked)
+                for reader, _ in CORE:
+                    with self.subTest(tid=tid, linked=linked, reader=reader.__name__):
+                        with self.assertRaisesRegex(eo.SourceUnavailable, "ID ausente ou não textual") as caught:
+                            reader()
+                        self.assertNotIn(SECRET, str(caught.exception))
+                self.drop()
+                self.assertEqual(self.everything(), healthy)
+
+    def test_it_is_unavailable_even_when_no_valid_turn_is_left(self):
+        self.w.execute("DELETE FROM projection_turns")
+        self.turn(None, linked=False)
+        for reader, _ in CORE:
+            with self.subTest(reader=reader.__name__), self.assertRaisesRegex(eo.SourceUnavailable, "ID ausente"):
+                reader()
+        code, out, err = self.rb.ob.run_ob()
+        self.assertNotEqual(code, 0)
+        self.assertIn("ID ausente ou não textual", out + err)
+        self.assertNotIn("não indica ociosidade", out)                  # não pode parecer "nenhum turno em execução"
+
+    def test_invalid_id_outside_running_does_not_matter(self):
+        healthy = self.everything()
+        for tid in (None, b"\x01"):
+            for status in ("completed", None):
+                with self.subTest(tid=tid, status=status):
+                    self.turn(tid, status)
+                    self.assertEqual(self.everything(), healthy)
+                    self.drop()
+
+    def test_textual_ids_keep_the_existing_paths(self):
+        self.turn(7)                                                    # a afinidade TEXT da coluna converte: é ID válido
+        self.assertEqual(len(turns()), 2)
+        self.drop()
+        self.turn("rt-orfao", linked=False)
+        with self.assertRaisesRegex(eo.SourceError, "sem thread que o aponte"):
+            turns()
+        self.assertEqual(attention(), (WORKING, PAIRS, WAITING))
+        self.w.executemany("INSERT INTO projection_turns(turn_id, status) VALUES(?, 'running')", [("x-%d" % i,) for i in range(eo.MAX_TURNS)])
+        with self.assertRaisesRegex(eo.SourceError, "limite do MVP"):
+            turns()
 
 
 class Boundary(Contract):
