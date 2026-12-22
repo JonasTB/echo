@@ -12,6 +12,8 @@ Maintenance after v1.0.0. Record each accepted change here, under a heading, bef
 
 ### Changed
 
+- The four quota collectors now share `echo_usage_base.py` instead of depending on the Grok collector. Limits, timeouts, messages, and cards are the same.
+
 ### Fixed
 
 ## 1.0.0

@@ -21,8 +21,7 @@ import threading
 import time
 from typing import Optional, Tuple
 
-import echo_agy_usage as ea
-import echo_grok_usage as eg
+import echo_usage_base as eb
 
 NAME = "Codex"
 WINDOWS = {300: "5h", 10080: "semanal"}
@@ -50,11 +49,11 @@ def _reset(value) -> Optional[float]:
     return float(value) if 1e9 <= value < 1e11 else None
 
 
-def parse(result, mono: float, wall: float) -> Tuple[ea.Entry, ...]:
+def parse(result, mono: float, wall: float) -> Tuple[eb.Entry, ...]:
     """`result` da resposta `account/rateLimits/read` (já decodificado) -> até 2 Entry (5h, semanal)."""
     snapshot = result.get("rateLimits") if isinstance(result, dict) else None
     if not isinstance(snapshot, dict):
-        raise eg.Failure(eg.NOTE_INVALID)
+        raise eb.Failure(eb.NOTE_INVALID)
     best = {}
     for key in ("primary", "secondary"):
         w = snapshot.get(key)
@@ -68,21 +67,21 @@ def parse(result, mono: float, wall: float) -> Tuple[ea.Entry, ...]:
         remaining = 0 if used >= 100 else int(math.floor(100 - used + 1e-9))        # nunca arredonda a favor
         if shown not in best or remaining < best[shown][0]:
             best[shown] = (remaining, _reset(w.get("resetsAt")))
-    chosen = tuple(ea.Entry(NAME, eg.Sample(best[s][0], s, best[s][1], mono, wall)) for s in ("5h", "semanal") if s in best)
+    chosen = tuple(eb.Entry(NAME, eb.Sample(best[s][0], s, best[s][1], mono, wall)) for s in ("5h", "semanal") if s in best)
     if not chosen:
         raise NoData()
     return chosen
 
 
-def cards_of(entries: Optional[Tuple[ea.Entry, ...]], mono: float, wall: float) -> Tuple[ea.AgyCard, ...]:
+def cards_of(entries: Optional[Tuple[eb.Entry, ...]], mono: float, wall: float) -> Tuple[eb.ProviderCard, ...]:
     """Entradas -> cartões do rodapé (1 ou 2). Sem dado válido ou amostra inteira velha: um cartão neutro."""
     if not entries:
-        return (ea.AgyCard(NAME, NAME, eg.UNAVAILABLE),)
-    cards = [(e, eg.card_of(e.sample, mono, wall)) for e in entries]
+        return (eb.ProviderCard(NAME, NAME, eb.UNAVAILABLE),)
+    cards = [(e, eb.card_of(e.sample, mono, wall)) for e in entries]
     if all(c.state != "ok" for _e, c in cards) and any(
-            mono - e.sample.mono >= eg.TTL_S or wall - e.sample.wall >= eg.TTL_S for e, _c in cards):
-        return (ea.AgyCard(NAME, NAME, eg.STALE),)
-    return tuple(ea.AgyCard("%s %s" % (NAME, e.sample.window), NAME, c) for e, c in cards)
+            mono - e.sample.mono >= eb.TTL_S or wall - e.sample.wall >= eb.TTL_S for e, _c in cards):
+        return (eb.ProviderCard(NAME, NAME, eb.STALE),)
+    return tuple(eb.ProviderCard("%s %s" % (NAME, e.sample.window), NAME, c) for e, c in cards)
 
 
 def _line(message: dict) -> bytes:
@@ -96,15 +95,15 @@ def _child_env(path: str) -> dict:
     return env
 
 
-def fetch(path: str, stop: threading.Event, timeout: float = eg.TIMEOUT_S) -> dict:
+def fetch(path: str, stop: threading.Event, timeout: float = eb.TIMEOUT_S) -> dict:
     """Roda a conversa acima e devolve o `result` do `account/rateLimits/read`. Nada da saída é guardado."""
-    if not eg.executable_ok(path):
-        raise eg.Failure(eg.NOTE_MISSING)
+    if not eb.executable_ok(path):
+        raise eb.Failure(eb.NOTE_MISSING)
     try:
         proc = subprocess.Popen([path, *ARGV], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 cwd="/", env=_child_env(path), close_fds=True, start_new_session=True)
     except (OSError, ValueError):
-        raise eg.Failure(eg.NOTE_FAILED) from None
+        raise eb.Failure(eb.NOTE_FAILED) from None
     answered = False
     try:
         fd, deadline, total, buf = proc.stdout.fileno(), time.monotonic() + timeout, 0, b""
@@ -114,7 +113,7 @@ def fetch(path: str, stop: threading.Event, timeout: float = eg.TIMEOUT_S) -> di
                 proc.stdin.write(_line(message))
                 proc.stdin.flush()
             except (OSError, ValueError):
-                raise eg.Failure(eg.NOTE_FAILED) from None
+                raise eb.Failure(eb.NOTE_FAILED) from None
 
         def reply(want: int):
             """Próxima resposta com este id (notificações e outros ids são ignorados)."""
@@ -127,31 +126,31 @@ def fetch(path: str, stop: threading.Event, timeout: float = eg.TIMEOUT_S) -> di
                     try:
                         msg = json.loads(raw.decode("utf-8"))
                     except (UnicodeDecodeError, ValueError, RecursionError):
-                        raise eg.Failure(eg.NOTE_INVALID) from None
+                        raise eb.Failure(eb.NOTE_INVALID) from None
                     if not isinstance(msg, dict) or "method" in msg:
                         continue                                    # notificação ou pedido do servidor
                     if msg.get("id") != want or isinstance(msg.get("id"), bool):
                         continue
                     if "error" in msg:
-                        raise eg.Failure(eg.NOTE_FAILED)
+                        raise eb.Failure(eb.NOTE_FAILED)
                     if not isinstance(msg.get("result"), dict):
-                        raise eg.Failure(eg.NOTE_INVALID)
+                        raise eb.Failure(eb.NOTE_INVALID)
                     return msg["result"]
                 if stop.is_set():
-                    raise eg.Cancelled()
+                    raise eb.Cancelled()
                 left = deadline - time.monotonic()
                 if left <= 0:
-                    raise eg.Failure(eg.NOTE_TIMEOUT)
+                    raise eb.Failure(eb.NOTE_TIMEOUT)
                 if select.select([fd], [], [], min(left, 0.05))[0]:
                     chunk = os.read(fd, 4096)
                     if not chunk:
-                        raise eg.Failure(eg.NOTE_FAILED)            # o filho saiu sem responder
+                        raise eb.Failure(eb.NOTE_FAILED)            # o filho saiu sem responder
                     total += len(chunk)
                     if total > MAX_OUTPUT:
-                        raise eg.Failure(eg.NOTE_INVALID)
+                        raise eb.Failure(eb.NOTE_INVALID)
                     buf += chunk
                 elif proc.poll() is not None and not buf:
-                    raise eg.Failure(eg.NOTE_FAILED)
+                    raise eb.Failure(eb.NOTE_FAILED)
 
         send({"id": 1, "method": "initialize", "params": {"clientInfo": _CLIENT}})
         reply(1)
@@ -167,33 +166,33 @@ def fetch(path: str, stop: threading.Event, timeout: float = eg.TIMEOUT_S) -> di
             pass
         if answered:                                                # só quem respondeu ganha tempo para sair pelo EOF; senão, SIGTERM já
             try:
-                proc.wait(eg.TERM_WAIT_S)
+                proc.wait(eb.TERM_WAIT_S)
             except subprocess.TimeoutExpired:
                 pass
-        eg._reap(proc)
+        eb._reap(proc)
         proc.stdout.close()
 
 
-class CodexUsage(eg.GrokUsage):
+class CodexUsage(eb.UsageWorker):
     """Mesmo ciclo e mesmas salvaguardas do Grok, com estado próprio (independente)."""
     THREAD = "echo-codex"
     LABEL = "consumo Codex: "
 
-    def card(self) -> Tuple[ea.AgyCard, ...]:
+    def card(self) -> Tuple[eb.ProviderCard, ...]:
         return cards_of(self._sample, self.clock(), self.wall())
 
     def poll(self, stop: threading.Event) -> None:
         try:
             self._sample = parse(fetch(self.path, stop, self.timeout), self.clock(), self.wall())
-            note = eg.NOTE_OK
-        except eg.Cancelled:
+            note = eb.NOTE_OK
+        except eb.Cancelled:
             return
         except NoData:
             self._sample, note = None, NOTE_NO_DATA
-        except eg.Failure as e:
+        except eb.Failure as e:
             note = e.note
         except Exception:  # noqa: BLE001 - nada de traceback (pode citar conteúdo) no stderr do launchd
-            note = eg.NOTE_FAILED
+            note = eb.NOTE_FAILED
         if note != self._note:
             self._note = note
             if self.log:

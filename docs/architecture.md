@@ -37,6 +37,7 @@ flowchart LR
 | `echo_mascots.py` | One native animator per agent. Echo-only poses live in `anim-echo/`. Mascotinhos is not modified. |
 | `echo_demo.py` | Builds the view the drawers consume, including provider cards. Holds the pinned driver hashes. |
 | `echo_provider_usage.py` | Draws the footer. It does not collect quota. |
+| `echo_usage_base.py` | What the four collectors share: limits, card types, the bounded query, and the worker cycle. It imports no other Echo module. |
 | `echo_grok_usage.py` | Grok quota from `grok usage --json` only. |
 | `echo_agy_usage.py` | Antigravity quota from `agy usage --json` only. |
 | `echo_codex_usage.py` | Codex quota from the official `account/rateLimits/read` method only. |
@@ -108,7 +109,7 @@ O Echo lê e desenha. Um processo é o único dono da tela USB. A leitura do can
 
 A leitura fica em `echo_observer.py` e `echo_stream.py`. A thread de leitura troca um único snapshot. O laço de desenho não espera o banco. As esperas de fonte ou tela ausente são 1, 2, 4 e depois 5 segundos. Uma recuperação recomeça em 1 segundo.
 
-O desenho está em `echo_orbit.py`, `echo_mascots.py` e `echo_provider_usage.py`. O rodapé só pinta o que os coletores devolveram. Os coletores são `echo_grok_usage.py`, `echo_agy_usage.py`, `echo_codex_usage.py` e `echo_opencode_usage.py`. Cada um usa só a consulta oficial do próprio provedor. Claude Code não é fonte nesta versão.
+O desenho está em `echo_orbit.py`, `echo_mascots.py` e `echo_provider_usage.py`. O rodapé só pinta o que os coletores devolveram. Os coletores são `echo_grok_usage.py`, `echo_agy_usage.py`, `echo_codex_usage.py` e `echo_opencode_usage.py`. O que eles têm em comum fica em `echo_usage_base.py`, que não importa outro módulo do Echo. Cada um usa só a consulta oficial do próprio provedor. Claude Code não é fonte nesta versão.
 
 `echo_capture.py` guarda o último quadro aceito pelo driver e grava um PNG só quando alguém pede. O PNG não prova o que a tela física mostrou.
 

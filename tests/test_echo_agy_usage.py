@@ -253,7 +253,7 @@ class Worker(AgyCli):
         stop = FakeStop(clock, 3)
         u._run(stop)
         self.assertEqual((starts, stop.waits), ([100.0, 220.0, 340.0], [117.0] * 3))
-        self.assertEqual((ea.eg.INTERVAL_S, ea.eg.TIMEOUT_S, ea.eg.MIN_GAP_S, ea.eg.TTL_S), (120.0, 5.0, 10.0, 240.0))
+        self.assertEqual((eg.INTERVAL_S, eg.TIMEOUT_S, eg.MIN_GAP_S, eg.TTL_S), (120.0, 5.0, 10.0, 240.0))
         self.assertEqual(u.THREAD, "echo-agy")
 
     def test_no_overlap_one_worker_and_stop_leaves_no_thread(self):

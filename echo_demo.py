@@ -24,10 +24,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-import echo_agy_usage as ea
-import echo_grok_usage as eg
 import echo_mascots as em
 import echo_observer as eo
+import echo_usage_base as eb
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -68,8 +67,8 @@ class View:
     links: Tuple[Tuple[int, int, bool], ...] = ()      # (membro origem, membro destino, direção comprovada) com evidência
     tag: Optional[str] = None                          # rótulo de fixture na prévia (nunca em execução operacional)
     links_off: bool = False                            # associações indisponíveis (só a faixa avisa)
-    usage: Optional[eg.Card] = None                    # franquia do Grok (só no serviço, com a consulta ligada)
-    agy: Tuple[ea.AgyCard, ...] = ()                   # franquia do Antigravity: 1 cartão neutro ou 1 por janela (até 2)
+    usage: Optional[eb.Card] = None                    # franquia do Grok (só no serviço, com a consulta ligada)
+    agy: Tuple[eb.ProviderCard, ...] = ()              # franquia do Antigravity: 1 cartão neutro ou 1 por janela (até 2)
 
 
 PROVIDER_NAMES = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "grok": "Grok",
@@ -112,9 +111,9 @@ def build_view(channel: str, lead_id: Optional[str], members: List[tuple], worki
         providers = ()
     elif providers is None:
         providers = provider_labels(working.values())
-    agy: Tuple[ea.AgyCard, ...] = ()
+    agy: Tuple[eb.ProviderCard, ...] = ()
     swap = set()                       # rótulos genéricos substituídos pelos cartões dedicados (um slot por entrada)
-    if isinstance(usage, ea.UsageSet):                # Grok, Antigravity e/ou Codex ligados
+    if isinstance(usage, eb.UsageSet):                # Grok, Antigravity e/ou Codex ligados
         if usage.agy:
             swap.add(PROVIDER_NAMES["gemini/antigravity"])
         if usage.codex:

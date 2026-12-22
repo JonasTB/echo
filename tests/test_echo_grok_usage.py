@@ -153,7 +153,7 @@ class Cli(unittest.TestCase):
             return procs[-1]
         for body in ("exec sleep 30", "trap '' TERM\nexec sleep 30"):
             t0 = time.monotonic()
-            with mock.patch.object(eg.subprocess, "Popen", spy):
+            with mock.patch.object(subprocess, "Popen", spy):
                 self.fails(eg.NOTE_TIMEOUT, body, timeout=0.3)
             self.assertLess(time.monotonic() - t0, 3.0)
             pid = procs[-1].pid

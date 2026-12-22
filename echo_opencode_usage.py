@@ -17,8 +17,7 @@ import threading
 import time
 from typing import Optional, Tuple
 
-import echo_agy_usage as ea
-import echo_grok_usage as eg
+import echo_usage_base as eb
 
 NAME = "OpenCode"
 GROUP = "Go"                        # escopo: assinatura Go (não cobre modelos gratuitos nem saldo do workspace)
@@ -49,22 +48,22 @@ def _run(argv, data: bytes, stop: threading.Event, deadline: float) -> Tuple[int
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 cwd="/", close_fds=True, start_new_session=True)
     except (OSError, ValueError):
-        raise eg.Failure(eg.NOTE_FAILED) from None
+        raise eb.Failure(eb.NOTE_FAILED) from None
     try:
         pending: Optional[bytes] = data          # a entrada só pode ser passada na primeira chamada de communicate
         while True:
             if stop.is_set():
-                raise eg.Cancelled()
+                raise eb.Cancelled()
             left = deadline - time.monotonic()
             if left <= 0:
-                raise eg.Failure(eg.NOTE_TIMEOUT)
+                raise eb.Failure(eb.NOTE_TIMEOUT)
             try:
                 out, _ = proc.communicate(pending, timeout=min(left, 0.05))
                 return proc.returncode, out
             except subprocess.TimeoutExpired:
                 pending = None
     finally:
-        eg._reap(proc)
+        eb._reap(proc)
         for pipe in (proc.stdin, proc.stdout):
             try:
                 pipe.close()
@@ -72,7 +71,7 @@ def _run(argv, data: bytes, stop: threading.Event, deadline: float) -> Tuple[int
                 pass
 
 
-def fetch(stop: threading.Event, timeout: float = eg.TIMEOUT_S, security: str = SECURITY, curl: str = CURL) -> bytes:
+def fetch(stop: threading.Event, timeout: float = eb.TIMEOUT_S, security: str = SECURITY, curl: str = CURL) -> bytes:
     """Chave do Porta-chaves -> um GET, sem seguir redirecionamento. Devolve o corpo de uma resposta 200."""
     deadline = time.monotonic() + timeout
     code, out = _run([security, "find-generic-password", "-s", SERVICE, "-w"], b"", stop, deadline)
@@ -82,27 +81,27 @@ def fetch(stop: threading.Event, timeout: float = eg.TIMEOUT_S, security: str = 
     config = 'header = "Authorization: Bearer %s"\nurl = "%s"\n' % (key, URL)
     # -q primeiro: ignora ~/.curlrc
     code, out = _run([curl, "-q", "--silent", "--proto", "=https", "--max-time", "%.1f" % timeout,
-                      "--max-filesize", str(eg.MAX_OUTPUT), "--write-out", "\n%{http_code}", "--config", "-"],
+                      "--max-filesize", str(eb.MAX_OUTPUT), "--write-out", "\n%{http_code}", "--config", "-"],
                      config.encode("ascii"), stop, deadline)
-    if code != 0 or len(out) > eg.MAX_OUTPUT:
-        raise eg.Failure(eg.NOTE_FAILED)
+    if code != 0 or len(out) > eb.MAX_OUTPUT:
+        raise eb.Failure(eb.NOTE_FAILED)
     body, _, status = out.rpartition(b"\n")
     if status == b"401":
         raise Refused(NOTE_DENIED)
     if status == b"403":
         raise Refused(NOTE_NO_PLAN)
     if status != b"200":
-        raise eg.Failure(eg.NOTE_FAILED)
+        raise eb.Failure(eb.NOTE_FAILED)
     return body
 
 
-def parse(raw: bytes, mono: float, wall: float) -> Tuple[ea.Entry, ...]:
+def parse(raw: bytes, mono: float, wall: float) -> Tuple[eb.Entry, ...]:
     try:
         usage = json.loads(raw.decode("utf-8"))["usage"]
         if not isinstance(usage, dict):
             raise ValueError
     except (UnicodeDecodeError, ValueError, RecursionError, KeyError, TypeError):
-        raise eg.Failure(eg.NOTE_INVALID) from None
+        raise eb.Failure(eb.NOTE_INVALID) from None
     chosen = []
     for key, window in WINDOWS:
         w = usage.get(key)
@@ -112,23 +111,23 @@ def parse(raw: bytes, mono: float, wall: float) -> Tuple[ea.Entry, ...]:
         if isinstance(used, bool) or not isinstance(used, (int, float)) or not math.isfinite(used) or not 0 <= used <= 100:
             continue
         remaining = 0 if w["status"] == "rate-limited" else int(math.floor(100 - used + 1e-9))   # nunca a favor
-        chosen.append(ea.Entry(GROUP, eg.Sample(remaining, window, eg._reset_epoch(w.get("resetsAt")), mono, wall)))
+        chosen.append(eb.Entry(GROUP, eb.Sample(remaining, window, eb._reset_epoch(w.get("resetsAt")), mono, wall)))
     if not chosen:
-        raise eg.Failure(eg.NOTE_INVALID)
+        raise eb.Failure(eb.NOTE_INVALID)
     return tuple(chosen)
 
 
-def cards_of(entries: Optional[Tuple[ea.Entry, ...]], mono: float, wall: float) -> Tuple[ea.AgyCard, ...]:
+def cards_of(entries: Optional[Tuple[eb.Entry, ...]], mono: float, wall: float) -> Tuple[eb.ProviderCard, ...]:
     """Um cartão por janela. Sem dado ou amostra inteira velha: um cartão neutro, nunca percentual vencido."""
     if not entries:
-        return (ea.AgyCard(NAME, NAME, eg.UNAVAILABLE),)
-    if any(mono - e.sample.mono >= eg.TTL_S or wall - e.sample.wall >= eg.TTL_S for e in entries):
-        return (ea.AgyCard(NAME, NAME, eg.STALE),)
-    return tuple(ea.AgyCard("%s %s" % (NAME, e.sample.window), "%s · %s" % (NAME, e.label),
-                            eg.card_of(e.sample, mono, wall)) for e in entries)
+        return (eb.ProviderCard(NAME, NAME, eb.UNAVAILABLE),)
+    if any(mono - e.sample.mono >= eb.TTL_S or wall - e.sample.wall >= eb.TTL_S for e in entries):
+        return (eb.ProviderCard(NAME, NAME, eb.STALE),)
+    return tuple(eb.ProviderCard("%s %s" % (NAME, e.sample.window), "%s · %s" % (NAME, e.label),
+                                 eb.card_of(e.sample, mono, wall)) for e in entries)
 
 
-class OpenCodeUsage(eg.GrokUsage):
+class OpenCodeUsage(eb.UsageWorker):
     """Mesmo ciclo e mesmas salvaguardas do Grok, com estado próprio (independente)."""
     THREAD = "echo-opencode"
     LABEL = "consumo OpenCode Go: "
@@ -138,23 +137,23 @@ class OpenCodeUsage(eg.GrokUsage):
         self.security, self.curl = security, curl
         self._configured = False    # vira True quando há chave: antes disso o rodapé fica como sem a integração
 
-    def card(self) -> Tuple[ea.AgyCard, ...]:
+    def card(self) -> Tuple[eb.ProviderCard, ...]:
         return cards_of(self._sample, self.clock(), self.wall()) if self._configured else ()
 
     def poll(self, stop: threading.Event) -> None:
         try:
             self._sample = parse(fetch(stop, self.timeout, self.security, self.curl), self.clock(), self.wall())
-            note = eg.NOTE_OK
-        except eg.Cancelled:
+            note = eb.NOTE_OK
+        except eb.Cancelled:
             return
         except NoKey:
             self._configured, self._sample, note = False, None, NOTE_NO_KEY
         except Refused as e:
             self._sample, note = None, e.note
-        except eg.Failure as e:
+        except eb.Failure as e:
             note = e.note
         except Exception:  # noqa: BLE001 - nada de traceback (pode citar conteúdo) no stderr do launchd
-            note = eg.NOTE_FAILED
+            note = eb.NOTE_FAILED
         self._configured = note != NOTE_NO_KEY
         if note != self._note:
             self._note = note

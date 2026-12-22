@@ -14,10 +14,10 @@ import json
 import math
 import re
 import threading
-from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
-import echo_grok_usage as eg
+import echo_usage_base as eb
+from echo_usage_base import Entry, ProviderCard as AgyCard, UsageSet
 
 WINDOWS = (("5h", "5h"), ("weekly", "semanal"))        # ordem de exibição: curta primeiro
 MAX_GROUPS = MAX_BUCKETS = 64
@@ -27,28 +27,6 @@ _NAMES = dict(WINDOWS)
 _LABEL_OK = re.compile(r"[^\x20-\x7E\u00A0-\uFFFF]")      # sem controle (inclui quebras de linha)
 
 NOTE_NO_DATA = "indisponível (sem franquia válida)"
-
-
-@dataclass(frozen=True)
-class Entry:
-    label: str                      # grupo de modelos de origem (sempre exibido; nunca "total")
-    sample: eg.Sample               # percentual restante, janela ("5h"/"semanal"), reset, relógios
-
-
-@dataclass(frozen=True)
-class AgyCard:
-    slot: str                       # nome do provedor no rodapé (um por entrada; único)
-    title: str                      # "Antigravity · <grupo>"
-    card: eg.Card
-
-
-@dataclass(frozen=True)
-class UsageSet:
-    """O que o serviço entrega ao quadro quando o Antigravity está ligado. Comparável (reenvio só se mudar)."""
-    grok: Optional[eg.Card]
-    agy: Tuple[AgyCard, ...]
-    codex: Tuple[AgyCard, ...] = ()                 # CP 014-B: cartões do Codex (mesmo formato; vazio = desligado)
-    opencode: Tuple[AgyCard, ...] = ()              # CP 014-C: cartões do OpenCode Go (vazio = desligado ou sem chave)
 
 
 def _percent(fraction) -> Optional[int]:
@@ -70,13 +48,13 @@ def parse(raw: bytes, mono: float, wall: float) -> Tuple[Entry, ...]:
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
-        raise eg.Failure(eg.NOTE_INVALID) from None
+        raise eb.Failure(eb.NOTE_INVALID) from None
     try:
         groups = data["command"]["data"]["groups"]
     except (KeyError, TypeError):
-        raise eg.Failure(eg.NOTE_INVALID) from None
+        raise eb.Failure(eb.NOTE_INVALID) from None
     if not isinstance(groups, list):
-        raise eg.Failure(eg.NOTE_INVALID)
+        raise eb.Failure(eb.NOTE_INVALID)
     # (rótulo do grupo, id do bucket, janela) -> (restante, reset). Grupos distintos nunca se fundem, mesmo com ids iguais.
     found: Dict[Tuple[str, str, str], Tuple[int, Optional[float]]] = {}
     for group in groups[:MAX_GROUPS]:
@@ -91,7 +69,7 @@ def parse(raw: bytes, mono: float, wall: float) -> Tuple[Entry, ...]:
             bid = _text(b.get("id")) or _text(b.get("name"))
             if percent is None or not bid:
                 continue
-            reset = eg._reset_epoch(b.get("reset_time"))
+            reset = eb._reset_epoch(b.get("reset_time"))
             key = (gname or _text(b.get("name")) or NAME, bid, b["window"])
             if key not in found or percent < found[key][0]:
                 found[key] = (percent, reset)
@@ -101,7 +79,7 @@ def parse(raw: bytes, mono: float, wall: float) -> Tuple[Entry, ...]:
         options = sorted(((v[0], k[1], k[0], v[1]) for k, v in found.items() if k[2] == window), key=lambda t: t[:3])
         if options:
             percent, _bid, label, reset = options[0]
-            chosen.append(Entry(label, eg.Sample(percent, shown, reset, mono, wall)))
+            chosen.append(Entry(label, eb.Sample(percent, shown, reset, mono, wall)))
     if not chosen:
         raise NoData()
     return tuple(chosen)
@@ -114,15 +92,15 @@ class NoData(Exception):
 def cards_of(entries: Optional[Tuple[Entry, ...]], mono: float, wall: float) -> Tuple[AgyCard, ...]:
     """Entradas -> cartões do rodapé (1 ou 2). Sem dado válido: um cartão neutro, nunca percentual vencido."""
     if not entries:
-        return (AgyCard(NAME, NAME, eg.UNAVAILABLE),)
-    cards = [(e, eg.card_of(e.sample, mono, wall)) for e in entries]
+        return (AgyCard(NAME, NAME, eb.UNAVAILABLE),)
+    cards = [(e, eb.card_of(e.sample, mono, wall)) for e in entries]
     if all(c.state != "ok" for _e, c in cards) and any(
-            mono - e.sample.mono >= eg.TTL_S or wall - e.sample.wall >= eg.TTL_S for e, _c in cards):
-        return (AgyCard(NAME, NAME, eg.STALE),)           # amostra inteira velha: um só cartão neutro
+            mono - e.sample.mono >= eb.TTL_S or wall - e.sample.wall >= eb.TTL_S for e, _c in cards):
+        return (AgyCard(NAME, NAME, eb.STALE),)           # amostra inteira velha: um só cartão neutro
     return tuple(AgyCard("%s %s" % (NAME, e.sample.window), "%s · %s" % (NAME, e.label), c) for e, c in cards)
 
 
-class AgyUsage(eg.GrokUsage):
+class AgyUsage(eb.UsageWorker):
     """Mesmo ciclo e mesmas salvaguardas do Grok, com estado próprio (independente)."""
     THREAD = "echo-agy"
     LABEL = "consumo Antigravity: "
@@ -132,16 +110,16 @@ class AgyUsage(eg.GrokUsage):
 
     def poll(self, stop: threading.Event) -> None:
         try:
-            self._sample = parse(eg.fetch(self.path, stop, self.timeout), self.clock(), self.wall())
-            note = eg.NOTE_OK
-        except eg.Cancelled:
+            self._sample = parse(eb.fetch(self.path, stop, self.timeout), self.clock(), self.wall())
+            note = eb.NOTE_OK
+        except eb.Cancelled:
             return
         except NoData:
             self._sample, note = None, NOTE_NO_DATA
-        except eg.Failure as e:
+        except eb.Failure as e:
             note = e.note
         except Exception:  # noqa: BLE001 - nada de traceback (pode citar conteúdo) no stderr do launchd
-            note = eg.NOTE_FAILED
+            note = eb.NOTE_FAILED
         if note != self._note:
             self._note = note
             if self.log:
@@ -156,7 +134,7 @@ class Usages:
     só o cartão do Grok quando nem o Antigravity nem o Codex estão ligados (comportamento do CP 013), senão um UsageSet.
     As primeiras consultas saem defasadas em STAGGER_S, na ordem Grok, Antigravity, Codex; depois cada uma segue a 120 s."""
 
-    def __init__(self, grok: Optional[eg.GrokUsage], agy: Optional["AgyUsage"], codex=None, opencode=None):
+    def __init__(self, grok: Optional[eb.UsageWorker], agy: Optional["AgyUsage"], codex=None, opencode=None):
         self.grok, self.agy, self.codex, self.opencode = grok, agy, codex, opencode
 
     def _workers(self):

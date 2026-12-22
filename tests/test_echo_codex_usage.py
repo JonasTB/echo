@@ -1,5 +1,6 @@
 """CP 014-B: franquia do ChatGPT/Codex. SINTÉTICO: o `codex app-server` é um script temporário que fala JSON-RPC por linhas
 com valores fictícios. A CLI real, a conta e qualquer resposta real nunca aparecem aqui."""
+import ast
 import json
 import os
 import signal
@@ -558,13 +559,25 @@ class Wiring(unittest.TestCase):
         runtime = (ROOT / "echo_runtime.py").read_text()
         self.assertIn("--codex-bin", runtime)
         self.assertIn("CodexUsage", runtime)
-        self.assertIn("echo_codex_usage.py", (ROOT / "install.sh").read_text())
+        shipped = [l.split() for l in (ROOT / "install.sh").read_text().splitlines() if l.startswith("for f in echo_")]
+        self.assertEqual(len(shipped), 1)                       # a lista de distribuição, não um comentário qualquer
+        self.assertIn("echo_codex_usage.py", shipped[0])
+        self.assertIn("echo_usage_base.py", shipped[0])
 
     def test_module_is_stdlib_only(self):
         text = (ROOT / "echo_codex_usage.py").read_text()
         imports = {l.split()[1].split(".")[0] for l in text.splitlines() if l.startswith(("import ", "from "))}
         self.assertLessEqual(imports, {"json", "math", "os", "select", "subprocess", "threading", "time", "typing",
-                                       "echo_agy_usage", "echo_grok_usage"})
+                                       "echo_usage_base"})
+        # CP 027: a base comum não conhece nenhum coletor (vale também para import dentro de função)
+        found = set()
+        for node in ast.walk(ast.parse((ROOT / "echo_usage_base.py").read_text())):
+            if isinstance(node, ast.Import):
+                found |= {a.name.split(".")[0] for a in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                found.add("." * node.level + (node.module or "").split(".")[0])
+        self.assertLessEqual(found, {"dataclasses", "datetime", "os", "re", "select", "stat", "subprocess", "threading",
+                                     "time", "typing"})
         for banned in ("account/rateLimits/reset", "login", "chatgpt", "thread/start", "turn/start", "credits/"):
             self.assertNotIn(banned, text.replace("sem métodos de reset, renovação ou crédito", ""))
 
