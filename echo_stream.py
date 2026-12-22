@@ -18,9 +18,10 @@ from dataclasses import dataclass, replace
 from typing import Callable, Dict, FrozenSet, List, Optional, Tuple
 
 import echo_capture as ec
-import echo_demo as ed
 import echo_mascots as em
 import echo_observer as eo
+import echo_screen as sc
+import echo_view as ev
 
 WINDOW_S = 5.0
 PRESENCE_S = 2.0                     # serviço: de quanto em quanto tempo confirma que a tela ainda está no USB (quadro estático)
@@ -105,7 +106,7 @@ class Acquirer(threading.Thread):
                                        reload=self.reload))
                 return not self.reload
             else:
-                snap = Snapshot(frozenset(working), providers=ed.provider_labels(working.values()),
+                snap = Snapshot(frozenset(working), providers=ev.provider_labels(working.values()),
                                 links=tuple((a, b, False) for a, b in pairs or ()), links_off=pairs is None,
                                 doze=self._doze(waiting.union(working), self.starts[-1]),
                                 waiting=waiting)
@@ -133,7 +134,7 @@ class Acquirer(threading.Thread):
             self.hub.invalidate()
 
     def delay(self) -> float:
-        return self.interval if not self.fails else min(ed.BACKOFF_MAX_S, self.interval * 2 ** min(self.fails, 32))   # expoente limitado: 2 ** 1024 estourava o float
+        return self.interval if not self.fails else min(sc.BACKOFF_MAX_S, self.interval * 2 ** min(self.fails, 32))   # expoente limitado: 2 ** 1024 estourava o float
 
     def run(self) -> None:
         while not self.stop_event.is_set():
@@ -302,7 +303,7 @@ def session(args, err, tela, comp, stop: threading.Event, clock: Callable[[], fl
                                        dozing=aid in snap.doze and not snap.banner,
                                        waiting=aid in snap.waiting and not snap.banner,
                                        neutral=not snap.banner)        # CP 019: UNKNOWN animado, só decorativo, e só com fonte válida
-                view = ed.build_view(channel, lead, members, {a: "" for a in snap.working} if not snap.banner else None,
+                view = ev.build_view(channel, lead, members, {a: "" for a in snap.working} if not snap.banner else None,
                                      snap.banner, links=snap.links, providers=snap.providers, links_off=snap.links_off,
                                      usage=latest, waiting=snap.waiting)
                 if applied is not None and current != applied:
@@ -311,7 +312,7 @@ def session(args, err, tela, comp, stop: threading.Event, clock: Callable[[], fl
             # animado, estático ainda não enviado, ou (com captura) revisão nova após uma interrupção que o laço não viu
             if any(m.working or m.dozing or m.waiting or m.neutral for m in mascots) or view.links or sent != (current, card) or sent_rev != snap.rev:
                 t0 = time.perf_counter()
-                img = ed.to_native(ed.render_mascot_view(view, mascots, geom, now), args.flip)
+                img = ev.to_native(ev.render_mascot_view(view, mascots, geom, now), args.flip)
                 copy = img.copy() if hub and not snap.banner else None        # banner nunca é capturável
                 rendered = ec.utc_now() if copy is not None else ""
                 t1 = time.perf_counter()
@@ -352,8 +353,8 @@ def session(args, err, tela, comp, stop: threading.Event, clock: Callable[[], fl
             if mascots is not None and tela.aberta and outcome in (OUT_STOP, OUT_FATAL):
                 for mascot in mascots:
                     mascot.set_working(False, clock())
-                banner_view = ed.build_view(channel, lead, members, None, "ECHO ENCERRADO: dados não são atuais")
-                tela.enviar_imagem(ed.to_native(ed.render_mascot_view(banner_view, mascots, geom, clock()), args.flip))
+                banner_view = ev.build_view(channel, lead, members, None, "ECHO ENCERRADO: dados não são atuais")
+                tela.enviar_imagem(ev.to_native(ev.render_mascot_view(banner_view, mascots, geom, clock()), args.flip))
         except BaseException:  # noqa: BLE001 - arrumação; a liberação é o que importa
             pass
         if server:
@@ -366,7 +367,7 @@ def run(args, err, ombro=None, clock: Callable[[], float] = time.monotonic,
         pace: Optional[Callable[[float], None]] = None, read: Optional[Callable] = None,
         stop: Optional[threading.Event] = None) -> int:
     """Demo animada (--usb --mascots), modo manual: uma sessão e fim. `clock`, `pace` e `read` são injetáveis para os testes."""
-    code, started = ed.start(args, err, ombro)
+    code, started = sc.start(args, err, ombro)
     if started is None:
         return code
     tela, cid, channel, lead, members, ids, gen0 = started

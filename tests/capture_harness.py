@@ -33,6 +33,7 @@ sys.path.insert(0, str(PROJECT))
 
 import echo_capture as ec  # noqa: E402
 import echo_demo as ed  # noqa: E402
+import echo_screen as sc  # noqa: E402
 import echo_observer as eo  # noqa: E402
 import echo_stream as es  # noqa: E402
 
@@ -113,7 +114,7 @@ class Scene:
                 server.prepare()
             scene.server = server
 
-        self._patches = [mock.patch.object(ed, "start", self._start), mock.patch.object(es, "Metrics", Metrics),
+        self._patches = [mock.patch.object(sc, "start", self._start), mock.patch.object(es, "Metrics", Metrics),
                          mock.patch.object(es, "Acquirer", Acquirer), mock.patch.object(ec.Server, "start", start)]
         for p in self._patches:
             p.start()

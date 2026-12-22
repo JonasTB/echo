@@ -13,16 +13,16 @@ from typing import List
 
 from PIL import Image, ImageDraw
 
-import echo_demo as ed
+import echo_draw as dr
 import echo_mascots as em
 import echo_provider_usage as pu
 
-W, H = ed.W, ed.H
+W, H = dr.W, dr.H
 BG, PANEL = (9, 11, 18), (23, 26, 37)
 DASH, SOLID = (54, 55, 75), (38, 41, 56)
 TEXT, MUTED, FAINT = (244, 244, 245), (161, 161, 170), (113, 113, 122)
-GREEN, VIOLET, VIOLET_LIGHT, MAGENTA = (52, 211, 153), (167, 139, 250), (196, 181, 253), (232, 121, 249)
-GOLD_RING, ALERT, DIM_RING = (245, 183, 49), (190, 45, 45), (78, 80, 92)
+GREEN, VIOLET, VIOLET_LIGHT, MAGENTA = dr.USAGE_GREEN, (167, 139, 250), (196, 181, 253), (232, 121, 249)
+GOLD_RING, ALERT, DIM_RING = dr.USAGE_GOLD, (190, 45, 45), (78, 80, 92)
 # UNKNOWN neutro (CP 011): mais contraste que o FAINT do CP 010-B (113,113,122) contra o fundo, sem cor de WORKING
 UNKNOWN_RING, UNKNOWN_TEXT, UNKNOWN_RING_A = (148, 150, 164), (170, 172, 184), 200
 SS = 4
@@ -98,8 +98,8 @@ def _centered(d, cx: int, y: int, text: str, font, fill) -> None:
 def _name_line(d, member):
     """Nome (com a marca de homônimo) no maior corpo, entre 21 e 15, em que cabe inteiro na largura do rótulo."""
     for size in range(NAME_PT[0], NAME_PT[1] - 1, -1):
-        font = ed._font_bold(size)
-        text = ed._label(member, d, font, em.LABEL_W)
+        font = dr._font_bold(size)
+        text = dr._label(member, d, font, em.LABEL_W)
         if text.startswith(member.name) and "..." not in text:
             break
     return text, font
@@ -225,31 +225,31 @@ def render(view, mascots: List, geom, now: float):
     """Quadro 1280x720 da composição orbital (mesma ordem de `view.members`)."""
     banner = bool(view.banner)
     img = _background(banner).copy()
-    d = ed._Pen(ImageDraw.Draw(img))
+    d = dr._Pen(ImageDraw.Draw(img))
     # cabeçalho e faixa do canal
     bx, by, bh = BAR
-    d.text((bx, 8), "echo.", font=ed._font_bold(34), fill=TEXT)
-    _spaced(d, bx + int(d.textlength("echo.", font=ed._font_bold(34))) + 14, 26, "MISSION CONTROL", ed._font_bold(13), FAINT, 4)
+    d.text((bx, 8), "echo.", font=dr._font_bold(34), fill=TEXT)
+    _spaced(d, bx + int(d.textlength("echo.", font=dr._font_bold(34))) + 14, 26, "MISSION CONTROL", dr._font_bold(13), FAINT, 4)
     if view.tag or banner:
         label, dot = ("SEM FONTE" if banner else view.tag), (ALERT if banner else GREEN)
-        font = ed._font_bold(14)
+        font = dr._font_bold(14)
         x = W - bx - int(d.textlength(label, font=font))
         d.text((x, 23), label, font=font, fill=dot)
         d.ellipse((x - 18, 28, x - 10, 36), fill=dot)
     working = sum(1 for m in view.members if m.state == "WORKING")
     summary = "%d agente%s" % (len(view.members), "" if len(view.members) == 1 else "s") if banner else \
         "%d WORKING / %d agente%s" % (working, len(view.members), "" if len(view.members) == 1 else "s")
-    if ed.waiting_note(view.members):          # só com alguém esperando; o resumo habitual não muda
-        summary = ed.waiting_note(view.members) + " · " + summary
-    sfont = ed._font(16)
+    if dr.waiting_note(view.members):          # só com alguém esperando; o resumo habitual não muda
+        summary = dr.waiting_note(view.members) + " · " + summary
+    sfont = dr._font(16)
     d.text((W - bx - 16 - int(d.textlength(summary, font=sfont)), by + (bh - 18) // 2), summary, font=sfont, fill=MUTED)
-    d.text((bx + 34, by + (bh - 24) // 2), ed._fit(d, view.channel, ed._font_bold(21), 760), font=ed._font_bold(21), fill=TEXT)
+    d.text((bx + 34, by + (bh - 24) // 2), dr._fit(d, view.channel, dr._font_bold(21), 760), font=dr._font_bold(21), fill=TEXT)
     # centros (cx, cy, raio) na ordem dos membros
     rest = iter(geom.rings)
     centers = [geom.lead_ring if m.lead else next(rest) for m in view.members]
-    nfont = ed._font(STATE_PT)
+    nfont = dr._font(STATE_PT)
     lines = [_name_line(d, m) for m in view.members]
-    halves = [max(int(d.textlength(t, font=f)), int(d.textlength(ed.state_label(m.state), font=nfont))) // 2 + 4
+    halves = [max(int(d.textlength(t, font=f)), int(d.textlength(dr.state_label(m.state), font=nfont))) // 2 + 4
               for m, (t, f) in zip(view.members, lines)]
     shown = routes(view.links, centers, halves) if view.links and not banner else []   # mesma lista: faixa e desenho
     for k, (_, _, directed, pts) in enumerate(shown):
@@ -260,13 +260,13 @@ def render(view, mascots: List, geom, now: float):
         if banner:
             stroke, sa, fa = DIM_RING, 150, 0
         elif waiting_now:
-            stroke, sa, fa = ed.AMBER, 230, 34
+            stroke, sa, fa = dr.AMBER, 230, 34
         else:
             stroke, sa, fa = (GREEN, 175, 22) if working_now else (UNKNOWN_RING, UNKNOWN_RING_A, 14)
         _paste_ring(img, cx, cy, r, stroke, sa, stroke, fa)
         if member.lead:
             _paste_ring(img, cx, cy, r + 6, DIM_RING if banner else GOLD_RING, 150 if banner else 230, GOLD_RING, 0)
-            pill = ed._font_bold(13)
+            pill = dr._font_bold(13)
             pw = int(d.textlength("LÍDER", font=pill)) + 20
             d.rounded_rectangle((cx - pw // 2, cy - r - 20, cx + pw // 2, cy - r - 3), radius=8, fill=BG,
                                 outline=DIM_RING if banner else GOLD_RING, width=1)
@@ -274,20 +274,20 @@ def render(view, mascots: List, geom, now: float):
         layer = mascot.layer(now)
         img.paste(layer, (cx - layer.width // 2, cy - layer.height // 2), layer)
         text, font = lines[i]
-        label = ed.state_label(member.state)
+        label = dr.state_label(member.state)
         half = halves[i]
         d.rectangle((cx - half, cy + r + em.LABEL_GAP - 1, cx + half, cy + r + em.LABEL_GAP + em.NAME_H + em.STATE_H), fill=BG)
         _centered(d, cx, cy + r + em.LABEL_GAP, text, font, MUTED if banner else TEXT)   # sobre fundo liso: ligação não cobre texto
-        colour = ed.AMBER if waiting_now else GREEN if working_now else UNKNOWN_TEXT if member.state or banner else (60, 62, 72)
+        colour = dr.AMBER if waiting_now else GREEN if working_now else UNKNOWN_TEXT if member.state or banner else (60, 62, 72)
         _centered(d, cx, cy + r + em.LABEL_GAP + em.NAME_H, label, nfont, colour)
     # faixa de associação operacional
     strip = geom.strip
     if banner:
-        d.text((strip.x + 16, strip.y + 11), ed._fit(d, view.banner, ed._font_bold(17), strip.w - 32), font=ed._font_bold(17),
+        d.text((strip.x + 16, strip.y + 11), dr._fit(d, view.banner, dr._font_bold(17), strip.w - 32), font=dr._font_bold(17),
                fill=TEXT)
     else:
         names = [_short(d, m) for m in view.members]
-        font, room = ed._font(STRIP_PT), strip.w - 60
+        font, room = dr._font(STRIP_PT), strip.w - 60
         if shown:
             def line(label):
                 return "Associação operacional · " + "   ·   ".join(
@@ -296,12 +296,12 @@ def render(view, mascots: List, geom, now: float):
             text = line(str)
             if d.textlength(text, font=font) > room:       # encurta os nomes, nunca esconde um par desenhado
                 each = int((room - d.textlength(line(lambda n: "..."), font=font)) / (2 * len(shown)))
-                text = line(lambda n: ed._fit(d, n, font, each))
+                text = line(lambda n: dr._fit(d, n, font, each))
             dot, colour = VIOLET, TEXT
         else:
             note = "indisponível nesta leitura" if view.links_off else "sem evidência exibível nesta fonte"
             text, dot, colour = "Associação operacional · " + note, FAINT, FAINT
         d.ellipse((strip.x + 14, strip.y + (strip.h - 8) // 2, strip.x + 22, strip.y + (strip.h + 8) // 2), fill=dot)
-        d.text((strip.x + 34, strip.y + (strip.h - STRIP_PT) // 2 - 1), ed._fit(d, text, font, room), font=font, fill=colour)
+        d.text((strip.x + 34, strip.y + (strip.h - STRIP_PT) // 2 - 1), dr._fit(d, text, font, room), font=font, fill=colour)
     pu.paint(img, view, geom.footer)
     return img

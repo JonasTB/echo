@@ -12,18 +12,19 @@ flowchart LR
   agy[agy usage] --> usage2[echo_agy_usage.py]
   codex[codex app-server] --> usage3[echo_codex_usage.py]
   go[OpenCode Go usage] --> usage4[echo_opencode_usage.py]
-  usage --> demo[echo_demo.py]
-  usage2 --> demo
-  usage3 --> demo
-  usage4 --> demo
+  usage --> view[echo_view.py]
+  usage2 --> view
+  usage3 --> view
+  usage4 --> view
   stream --> runtime[echo_runtime.py]
-  demo --> paneldraw[echo_provider_usage.py]
+  view --> paneldraw[echo_provider_usage.py]
   identities[identities.json, local, read once] --> mascots[echo_mascots.py]
   mascots --> orbit[echo_orbit.py]
   paneldraw --> orbit
   stream --> orbit
   orbit --> runtime
-  runtime --> driver[pinned Ombro USB driver]
+  runtime --> screen[echo_screen.py]
+  screen --> driver[pinned Ombro USB driver]
   driver --> panel[TURZX 5.2 inch]
   runtime --> capture[echo_capture.py]
 ```
@@ -35,7 +36,10 @@ flowchart LR
 | `echo_observer.py` | Read-only channel query, including a structured question that is still unanswered. |
 | `echo_orbit.py` | Lead on the axis, satellites, names, states, and the fixed footer. |
 | `echo_mascots.py` | One native animator per agent. Echo-only poses live in `anim-echo/`. Mascotinhos is not modified. |
-| `echo_demo.py` | Builds the view the drawers consume, including provider cards. Holds the pinned driver hashes. |
+| `echo_view.py` | Builds the view the drawers consume, including provider cards, and the still and Mascotinhos frames. |
+| `echo_draw.py` | Fonts, pen, palette, and labels shared by every drawer. |
+| `echo_screen.py` | Holds the pinned driver hashes, loads the driver, and takes the panel. |
+| `echo_demo.py` | Command for the synthetic preview and the direct USB mode. No other module imports it. |
 | `echo_provider_usage.py` | Draws the footer. It does not collect quota. |
 | `echo_usage_base.py` | What the four collectors share: limits, card types, the bounded query, and the worker cycle. It imports no other Echo module. |
 | `echo_grok_usage.py` | Grok quota from `grok usage --json` only. |
@@ -109,10 +113,10 @@ O Echo lê e desenha. Um processo é o único dono da tela USB. A leitura do can
 
 A leitura fica em `echo_observer.py` e `echo_stream.py`. A thread de leitura troca um único snapshot. O laço de desenho não espera o banco. As esperas de fonte ou tela ausente são 1, 2, 4 e depois 5 segundos. Uma recuperação recomeça em 1 segundo.
 
-O desenho está em `echo_orbit.py`, `echo_mascots.py` e `echo_provider_usage.py`. O rodapé só pinta o que os coletores devolveram. Os coletores são `echo_grok_usage.py`, `echo_agy_usage.py`, `echo_codex_usage.py` e `echo_opencode_usage.py`. O que eles têm em comum fica em `echo_usage_base.py`, que não importa outro módulo do Echo. Cada um usa só a consulta oficial do próprio provedor. Claude Code não é fonte nesta versão.
+O desenho está em `echo_orbit.py`, `echo_mascots.py` e `echo_provider_usage.py`. O modelo do quadro fica em `echo_view.py`; fontes, cores e rótulos, em `echo_draw.py`. O rodapé só pinta o que os coletores devolveram. Os coletores são `echo_grok_usage.py`, `echo_agy_usage.py`, `echo_codex_usage.py` e `echo_opencode_usage.py`. O que eles têm em comum fica em `echo_usage_base.py`, que não importa outro módulo do Echo. Cada um usa só a consulta oficial do próprio provedor. Claude Code não é fonte nesta versão.
 
 `echo_capture.py` guarda o último quadro aceito pelo driver e grava um PNG só quando alguém pede. O PNG não prova o que a tela física mostrou.
 
-O USB usa três arquivos pinados do Ombro Screen, conferidos por SHA-256. Eles não entram na árvore Git do Echo.
+O USB usa três arquivos pinados do Ombro Screen, conferidos por SHA-256 em `echo_screen.py`. Eles não entram na árvore Git do Echo.
 
 O rótulo UNKNOWN não afirma ociosidade. Trabalhando usa a mesma expressão em todas as formas. ESPERANDO VOCÊ vale para uma pergunta estruturada ainda sem resposta. O cochilo depois de cinco minutos é só desenho. A fonte perdida volta à pose parada e esconde a atividade anterior.

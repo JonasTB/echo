@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import echo_capture as ec  # noqa: E402
 import echo_demo as ed  # noqa: E402
+import echo_screen as sc  # noqa: E402
+import echo_view as ev  # noqa: E402
 import echo_grok_usage as eg  # noqa: E402
 import echo_mascots as em  # noqa: E402
 import echo_observer as eo  # noqa: E402
@@ -159,7 +161,7 @@ class Lifecycle(unittest.TestCase):
             self.hubs.append(hub)
             self.servers.append(server)
             return hub, server
-        for p in (mock.patch.object(ed, "build_view", spy_view), mock.patch.object(es, "_start_capture", fake_capture)):
+        for p in (mock.patch.object(ev, "build_view", spy_view), mock.patch.object(es, "_start_capture", fake_capture)):
             p.start()
             self.addCleanup(p.stop)
         self.log = rt.Log(self.d / "logs" / "echo.log")
@@ -234,7 +236,7 @@ class Lifecycle(unittest.TestCase):
     def test_absent_screen_waits_without_render_sqlite_or_repeated_logs(self):
         self.usb.present = False
         with mock.patch.object(es, "session", side_effect=AssertionError("renderizou sem tela")), \
-                mock.patch.object(ed, "render_mascot_view", side_effect=AssertionError("render")), \
+                mock.patch.object(ev, "render_mascot_view", side_effect=AssertionError("render")), \
                 mock.patch.object(eo, "_read_openbot", side_effect=AssertionError("SQLite")):
             self.start()
             self.assertTrue(wait_for(lambda: self.usb.enumerations >= 4))
@@ -515,14 +517,14 @@ class Lifecycle(unittest.TestCase):
         released = []
         self.addCleanup(lambda: released or holder.release())
         err = io.StringIO()
-        with mock.patch.object(ed, "load_ombro", side_effect=AssertionError("tocou no driver")), \
+        with mock.patch.object(sc, "load_ombro", side_effect=AssertionError("tocou no driver")), \
                 mock.patch.object(es, "run", side_effect=AssertionError("rodou")):
             code = ed.main(["--usb", "--mascots", "--channel-id", "c", "--ombro-dir", "/x", "--screen-released"],
                            out=io.StringIO(), err=err)
         self.assertEqual(code, rt.EX_BUSY)
         self.assertIn("outra instância", err.getvalue())
         usb = Usb()
-        with mock.patch.object(ed, "load_ombro", side_effect=AssertionError("tocou no driver")):
+        with mock.patch.object(sc, "load_ombro", side_effect=AssertionError("tocou no driver")):
             code, text = self.run_main(usb, 0.05, lambda: True, release=lambda: (holder.release(), released.append(1)))
         self.assertEqual((code, usb.enumerations, usb.attempts), (0, 0, 0))
         self.assertIn("aguardando", text)
@@ -641,7 +643,7 @@ class GrokLifecycle(Lifecycle):
         def spy(view, *a):
             self.rendered.append(view)
             return real(view, *a)
-        patcher = mock.patch.object(ed, "render_mascot_view", spy)
+        patcher = mock.patch.object(ev, "render_mascot_view", spy)
         patcher.start()
         self.addCleanup(patcher.stop)
         service = rt.Service(self.args, self.log, self.stop, self.usb.ombro, read=self.src.read, roster=self.src.roster,

@@ -25,13 +25,14 @@ from types import SimpleNamespace
 from typing import Callable, Optional
 
 import echo_capture as ec
-import echo_demo as ed
 import echo_agy_usage as ea
 import echo_codex_usage as ecx
 import echo_grok_usage as eg
 import echo_observer as eo
 import echo_opencode_usage as eoc
+import echo_screen as sc
 import echo_stream as es
+import echo_view as ev
 
 LABEL = "local.echo.runtime"
 EX_BUSY, EX_USAGE = 8, 2
@@ -199,8 +200,8 @@ class Service:
     def banner(self, tela, text: str) -> bool:
         """Quadro estático de aviso com a tela já assumida. False se o USB falhou."""
         try:
-            view = ed.build_view("Echo", None, [], None, text)
-            tela.enviar_imagem(ed.to_native(ed.render_view(view), self.args.flip))
+            view = ev.build_view("Echo", None, [], None, text)
+            tela.enviar_imagem(ev.to_native(ev.render_view(view), self.args.flip))
             return True
         except OSError:
             return False
@@ -299,7 +300,7 @@ def sigterm_as_interrupt():
 def verify_driver_dir(directory: Path) -> bool:
     """Só confere os SHA-256 pinados (sem executar nada): usado pelo instalador antes de copiar."""
     import hashlib
-    for name, digest in ed.OMBRO_PINS.items():
+    for name, digest in sc.OMBRO_PINS.items():
         f = Path(directory) / name
         if f.is_symlink() or not f.is_file() or hashlib.sha256(f.read_bytes()).hexdigest() != digest:
             return False
@@ -319,7 +320,7 @@ def main(argv=None, err=None, ombro=None, clock=time.monotonic, read=None, roste
     p.add_argument("--flip", action="store_true")
     p.add_argument("--capture", action="store_true", help="atende o echoctl (Visual Feedback sob demanda)")
     p.add_argument("--fps", type=int, choices=(10, 15), default=15)
-    p.add_argument("--interval", type=float, default=ed.DEFAULT_INTERVAL_S)
+    p.add_argument("--interval", type=float, default=sc.DEFAULT_INTERVAL_S)
     p.add_argument("--grok-bin", help="caminho absoluto da CLI do Grok; sem ele o consumo do Grok fica desligado")
     p.add_argument("--codex-bin", help="caminho absoluto da CLI do Codex; sem ele o consumo do Codex fica desligado")
     p.add_argument("--agy-bin", help="caminho absoluto da CLI do Antigravity (agy); sem ele o consumo do Antigravity fica desligado")
@@ -331,8 +332,8 @@ def main(argv=None, err=None, ombro=None, clock=time.monotonic, read=None, roste
     args.capture_root = ec.default_root()
     if not CHANNEL_ID.match(args.channel_id):
         p.error("--channel-id inválido")
-    if not (args.interval >= ed.MIN_INTERVAL_S and args.interval == args.interval and args.interval < float("inf")):
-        p.error("--interval deve ser finito e >= %s s" % ed.MIN_INTERVAL_S)
+    if not (args.interval >= sc.MIN_INTERVAL_S and args.interval == args.interval and args.interval < float("inf")):
+        p.error("--interval deve ser finito e >= %s s" % sc.MIN_INTERVAL_S)
     if args.grok_bin is not None and not os.path.isabs(args.grok_bin):
         p.error("--grok-bin deve ser um caminho absoluto")
     if args.agy_bin is not None and not os.path.isabs(args.agy_bin):
@@ -375,8 +376,8 @@ def _serve(args, sink, stop, ombro, clock, read, roster) -> int:
             return 3
     try:
         try:
-            ombro = ombro or ed.load_ombro(args.ombro_dir)
-        except ed.Refused as e:
+            ombro = ombro or sc.load_ombro(args.ombro_dir)
+        except sc.Refused as e:
             sink.line("recusado: %s" % e)
             return 6
         sink.line("serviço iniciado")

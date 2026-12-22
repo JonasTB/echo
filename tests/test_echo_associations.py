@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import echo_demo as ed  # noqa: E402
+import echo_view as ev  # noqa: E402
 import echo_mascots as em  # noqa: E402
 import echo_observer as eo  # noqa: E402
 import echo_stream as es  # noqa: E402
@@ -370,7 +371,7 @@ class Run(Fixture):
         timer = threading.Timer(0.8, stop.set)
         timer.start()
         self.addCleanup(timer.cancel)
-        with mock.patch.object(ed, "build_view", build):
+        with mock.patch.object(ev, "build_view", build):
             code = es.run(args, io.StringIO(), ombro=fake_ombro(), stop=stop)
         self.assertEqual(code, 0)
         self.assertIn(((("a-1", "a-2", False),), False), seen)

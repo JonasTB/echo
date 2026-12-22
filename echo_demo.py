@@ -4,140 +4,30 @@ Dois modos, exclusivos:
   --preview ARQ.png   desenha um quadro de FIXTURE sintética (sem USB, sem SQLite) e grava o PNG.
   --usb               composição lida uma vez do OpenBot e atividade periódica de um canal, enviada à tela.
 
-A tela USB usa o driver do Ombro (MIT, ver THIRD_PARTY_NOTICES.md) carregado por caminho explícito, sem copiar nem alterar
-o repositório dele: os três arquivos usados (tur_usb, usb_direto, logging_config) têm SHA-256 pinado, são lidos uma vez,
-conferidos e executados a partir desses mesmos bytes. Só se usa procurar, problema_nos_descritores, TransporteUsb e
-TelaTurUsb; nada de GerenteDeTelas, tela legada, brilho, reinício ou firmware.
-
-O quadro é desenhado em paisagem 1280x720 e girado no computador para 720x1280, como no Ombro. Quadro só quando muda.
+A tela USB usa o driver pinado do Ombro (ver echo_screen.py). O desenho está em echo_view.py. Quadro só quando muda.
 Indisponibilidade nunca vira IDLE nem deixa o quadro antigo parecer atual. IDs nativos nunca são impressos nem desenhados.
 """
 import argparse
-import hashlib
 import math
 import sys
 import time
-import types
-import unicodedata
-from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, List, Optional
 
-import echo_mascots as em
+import echo_mascots as em  # noqa: F401 - parte da interface deste módulo
 import echo_observer as eo
-import echo_usage_base as eb
+# Interface preservada: quem usa estes nomes por echo_demo continua recebendo os mesmos objetos.
+from echo_draw import (CARD, GOLD, GRAY, GREEN, H, RED, USAGE_RED, W, _Pen, state_label, usage_color,  # noqa: F401
+                       waiting_note)
+from echo_screen import (BACKOFF_MAX_S, DEFAULT_INTERVAL_S, MIN_INTERVAL_S, OMBRO_PINS, Refused,  # noqa: F401
+                         acquire_screen, start)
+from echo_view import (DISPLAY_NAMES, View, build_view, display_name, provider_labels, render_mascot_view,  # noqa: F401
+                       render_view, to_native)
 
 try:
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image
 except ImportError:  # a prévia e a tela precisam do Pillow; o resto do Echo não
-    Image = ImageDraw = ImageFont = None
-
-W, H = 1280, 720
-OMBRO_COMMIT = "f48d6a44bbb059930d7a136ab64c4a6363cdff53"
-OMBRO_PINS = {   # SHA-256 dos arquivos do Ombro nessa referência
-    "logging_config.py": "3c04b58a88b6abfc5d830636db276176284eea5e32e94d18baaa3d3317080638",
-    "usb_direto.py": "0b8f43fa6969e2d1e51be2bc7409dad362af26894ea4393379060ccd74fd16ee",
-    "tur_usb.py": "3638a709b49e2f8a8c402e5396f0fcad04aa3bdd3712ecf5240d8729bd099567",
-}
-DEFAULT_INTERVAL_S = 1.0      # cadência inicial PROPOSTA (precisa de aprovação para uso real)
-MIN_INTERVAL_S = 0.5
-BACKOFF_MAX_S = 5.0
-
-BG, CARD, GOLD = (14, 17, 22), (28, 33, 41), (255, 196, 0)
-GREEN, GRAY, RED, WHITE, DIM = (46, 204, 113), (140, 148, 158), (200, 50, 50), (235, 238, 242), (96, 104, 114)
-AMBER = (251, 146, 60)                 # aguardando o humano; laranja para não confundir com o dourado do líder
-
-
-# ---------------------------------------------------------------- modelo do quadro
-@dataclass(frozen=True)
-class Member:
-    name: str
-    lead: bool
-    state: Optional[str]          # "WAITING", "WORKING", "UNKNOWN" ou None (fonte indisponível: sem estado)
-    homonym: Optional[Tuple[int, int]] = None   # (posição, total) entre membros de mesmo nome
-
-
-@dataclass(frozen=True)
-class View:
-    channel: str
-    members: Tuple[Member, ...]
-    banner: Optional[str] = None  # texto de alerta (fonte indisponível, encerrado...)
-    providers: Tuple[str, ...] = ()                    # provedores em uso (sem repetição), para o rodapé; só nomes
-    links: Tuple[Tuple[int, int, bool], ...] = ()      # (membro origem, membro destino, direção comprovada) com evidência
-    tag: Optional[str] = None                          # rótulo de fixture na prévia (nunca em execução operacional)
-    links_off: bool = False                            # associações indisponíveis (só a faixa avisa)
-    usage: Optional[eb.Card] = None                    # franquia do Grok (só no serviço, com a consulta ligada)
-    agy: Tuple[eb.ProviderCard, ...] = ()              # franquia do Antigravity: 1 cartão neutro ou 1 por janela (até 2)
-
-
-PROVIDER_NAMES = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "grok": "Grok",
-                  "gemini/antigravity": "Gemini/Antigravity"}
-
-
-def provider_labels(values) -> Tuple[str, ...]:
-    """Nomes de exibição dos provedores conhecidos, sem repetição e em ordem estável; desconhecidos não geram rótulo."""
-    return tuple(sorted({PROVIDER_NAMES[v] for v in values if v in PROVIDER_NAMES}))
-
-
-# Nomes compactos de apresentação (CP 011): correspondência EXATA com o nome cadastrado; só exibição, sem alias dinâmico.
-# Qualquer outro nome segue como está. O mapeamento vem ANTES da detecção de homônimos (colisões ganham o sufixo i/n).
-DISPLAY_NAMES = {"Engineering Maestro": "Maestro", "Senior Developer / Builder": "Builder",
-                 "Senior Code Reviewer": "Reviewer", "Research & Benchmark Engineer": "Research",
-                 "Knowledge Manager": "Knowledge", "Visual Designer": "Designer"}
-
-
-def display_name(name: str) -> str:
-    """Único ponto de resolução do nome exibido (órbita, rótulo e faixa de associações)."""
-    return DISPLAY_NAMES.get(name, name)
-
-
-def build_view(channel: str, lead_id: Optional[str], members: List[tuple], working: Optional[Dict[str, str]],
-               banner: Optional[str] = None, links: tuple = (), providers: Optional[Tuple[str, ...]] = None,
-               tag: Optional[str] = None, links_off: bool = False, usage=None, waiting=()) -> View:
-    """members: (agent_id, nome, ...) da composição; working: agent_id -> provedor efetivo (None = sem atividade válida).
-    links: (id origem, id destino, direcional) com evidência real; providers: já normalizados (senão vêm de `working`)."""
-    names = [display_name(m[1]) for m in members]
-    seen: Dict[str, int] = {}
-    out = []
-    for m in members:
-        shown = names[len(out)]
-        seen[shown] = seen.get(shown, 0) + 1
-        dup = (seen[shown], names.count(shown)) if names.count(shown) > 1 else None
-        state = None if working is None or banner else (
-            eo.WAITING if m[0] in waiting else eo.WORKING if m[0] in working else eo.UNKNOWN)
-        out.append(Member(shown, m[0] == lead_id, state, dup))
-    if banner or working is None:
-        providers = ()
-    elif providers is None:
-        providers = provider_labels(working.values())
-    agy: Tuple[eb.ProviderCard, ...] = ()
-    swap = set()                       # rótulos genéricos substituídos pelos cartões dedicados (um slot por entrada)
-    if isinstance(usage, eb.UsageSet):                # Grok, Antigravity e/ou Codex ligados
-        if usage.agy:
-            swap.add(PROVIDER_NAMES["gemini/antigravity"])
-        if usage.codex:
-            swap.add(PROVIDER_NAMES["codex"])
-        if usage.opencode:
-            swap.add(PROVIDER_NAMES["opencode"])
-        usage, agy = usage.grok, usage.agy + usage.codex + usage.opencode
-    if banner or working is None:
-        usage, agy = None, ()
-    else:
-        if usage is not None:          # com a consulta ligada o cartão Grok existe mesmo sem agente Grok trabalhando
-            providers = tuple(sorted(set(providers) | {PROVIDER_NAMES["grok"]}))
-        if agy:                        # os cartões dedicados substituem o rótulo genérico do provedor
-            providers = tuple(sorted((set(providers) - swap) | {c.slot for c in agy}))
-    index = {m[0]: i for i, m in enumerate(members)}
-    seen_links = []
-    for src, dst, directed in links:                  # só vínculos entre membros distintos e conhecidos, sem repetição
-        if banner or src == dst or src not in index or dst not in index:
-            continue
-        a, b = (index[src], index[dst]) if directed else sorted((index[src], index[dst]))
-        if (a, b, bool(directed)) not in seen_links:
-            seen_links.append((a, b, bool(directed)))
-    return View(channel, tuple(out), banner, tuple(providers or ()), tuple(seen_links), tag, links_off and not banner,
-                usage, agy)
+    Image = None
 
 
 def fixture_view(kind: str = "normal") -> View:
@@ -157,296 +47,8 @@ def view_key(view: View):
             tuple((m.name, m.lead, m.state, m.homonym) for m in view.members))
 
 
-# ---------------------------------------------------------------- desenho
-_SYSTEM_FONTS = ("/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Helvetica.ttc",
-                 "/Library/Fonts/Arial.ttf")      # com acentos; a fonte embutida do Pillow não tem Í, ô nem —
-_font_path: Optional[str] = None
-for _candidate in _SYSTEM_FONTS:
-    if Image is not None and Path(_candidate).is_file():
-        try:
-            ImageFont.truetype(_candidate, 12)
-            _font_path = _candidate
-            break
-        except OSError:
-            pass
-
-
-@lru_cache(maxsize=64)
-def _font(size: int):          # em cache: a 15 FPS, recarregar o arquivo da fonte a cada texto custaria ~2 ms por quadro
-    if _font_path:
-        return ImageFont.truetype(_font_path, size)
-    try:
-        return ImageFont.load_default(size)
-    except TypeError:  # Pillow antigo: só a fonte bitmap
-        return ImageFont.load_default()
-
-
-_BOLD_FONTS = ("/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/Library/Fonts/Arial Bold.ttf")
-
-
-@lru_cache(maxsize=64)
-def _font_bold(size: int):
-    """Negrito do sistema quando existe; senão a fonte comum (nada de caixas de glifo ausente)."""
-    for candidate in _BOLD_FONTS:
-        if Image is not None and Path(candidate).is_file():
-            try:
-                return ImageFont.truetype(candidate, size)
-            except OSError:
-                pass
-    return _font(size)
-
-
-def _txt(text: str) -> str:
-    """Sem fonte do sistema, a embutida não desenha acentos: cai para ASCII (nunca caixas de glifo ausente)."""
-    if _font_path:
-        return text
-    plain = unicodedata.normalize("NFKD", text.replace("—", "-").replace("·", "-").replace("↔", "<->").replace("→", "->"))
-    return "".join(c for c in plain if not unicodedata.combining(c)).encode("ascii", "replace").decode()
-
-
-def _fit(draw, text: str, font, width: int) -> str:
-    if draw.textlength(text, font=font) <= width:
-        return text
-    while text and draw.textlength(text + "...", font=font) > width:
-        text = text[:-1]
-    return text + "..."
-
-
-def state_label(state: Optional[str]) -> str:
-    """Texto exibido do estado de um membro."""
-    return "ESPERANDO VOCÊ" if state == eo.WAITING else state or "—"
-
-
-def waiting_note(members) -> str:
-    """Prefixo do resumo do cabeçalho; vazio quando ninguém espera."""
-    n = sum(1 for m in members if m.state == eo.WAITING)
-    return "%d ESPERANDO VOCÊ" % n if n else ""
-
-
-def _state(draw, x_right: int, y: int, size: int, state: Optional[str]) -> None:
-    font = _font(size)
-    label = _txt(state_label(state))
-    colour = AMBER if state == eo.WAITING else GREEN if state == eo.WORKING else GRAY if state else DIM
-    width = int(draw.textlength(label, font=font))
-    draw.text((x_right - width, y), label, font=font, fill=colour)
-    r = size // 3
-    cx, cy = x_right - width - 2 * r, y + size // 2
-    if state:
-        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=colour)
-    else:
-        draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=DIM, width=2)
-
-
-def _label(m: Member, draw=None, font=None, width: int = 0) -> str:
-    """Nome com a marca de homônimo; se não couber, o nome encolhe e a marca curta (i/n) fica sempre visível."""
-    if not m.homonym:
-        return _fit(draw, m.name, font, width) if draw else m.name
-    full = "%s · homônimo %d/%d" % (m.name, *m.homonym)
-    if draw is None or draw.textlength(full, font=font) <= width:
-        return full
-    tail = " (%d/%d)" % m.homonym
-    return _fit(draw, m.name, font, width - int(draw.textlength(tail, font=font))) + tail
-
-
-class _Pen:
-    """Caneta que passa todo texto por _txt (acentos só com fonte que os tenha); sem ciclo de referência, para o quadro
-    ser liberado na hora (a 15 FPS um ciclo acumularia centenas de MB até o coletor rodar)."""
-
-    def __init__(self, draw):
-        self._d = draw
-
-    def text(self, xy, s, *a, **k):
-        return self._d.text(xy, _txt(s), *a, **k)
-
-    def textlength(self, s, *a, **k):
-        return self._d.textlength(_txt(s), *a, **k)
-
-    def __getattr__(self, name):
-        return getattr(self._d, name)
-
-
-def _canvas(view: View):
-    """Fundo e cabeçalho comuns ao quadro estático e ao dos Mascotinhos; devolve (imagem, caneta)."""
-    img = Image.new("RGB", (W, H), BG)
-    d = _Pen(ImageDraw.Draw(img))
-    working = sum(1 for m in view.members if m.state == eo.WORKING)
-    d.text((40, 22), _fit(d, view.channel, _font(52), 760), font=_font(52), fill=WHITE)
-    d.text((W - 40 - int(d.textlength("Echo · Mission Control", font=_font(22))), 24), "Echo · Mission Control",
-           font=_font(22), fill=GRAY)
-    summary = "%d membros" % len(view.members) + ("" if view.banner else " · %d WORKING" % working)
-    if waiting_note(view.members):
-        summary = waiting_note(view.members) + " · " + summary
-    d.text((W - 40 - int(d.textlength(summary, font=_font(26))), 58), summary, font=_font(26), fill=GRAY)
-    return img, d
-
-
-def render_view(view: View):
-    """Quadro 1280x720 (paisagem, antes da rotação para o painel nativo)."""
-    img, d = _canvas(view)
-    top = 112
-    if view.banner:
-        d.rectangle((0, top, W, top + 52), fill=RED)
-        d.text((40, top + 10), _fit(d, view.banner, _font(28), W - 80), font=_font(28), fill=WHITE)
-        top += 68
-    lead = next((m for m in view.members if m.lead), None)
-    if lead:
-        d.rounded_rectangle((40, top, W - 40, top + 112), radius=14, fill=CARD, outline=GOLD if not view.banner else DIM, width=4)
-        d.text((64, top + 10), "LÍDER", font=_font(20), fill=GOLD if not view.banner else DIM)
-        d.text((64, top + 40), _label(lead, d, _font(46), 820), font=_font(46), fill=WHITE if not view.banner else GRAY)
-        _state(d, W - 72, top + 36, 40, lead.state)
-        top += 132
-    rest = [m for m in view.members if not m.lead]
-    n = len(rest)
-    if n:
-        cols = 1 if n <= 6 else 2 if n <= 14 else 3 if n <= 24 else 4
-        per_col = math.ceil(n / cols)
-        row_h = max(20, min(72, (H - 24 - top) // per_col))
-        col_w = (W - 80 - 16 * (cols - 1)) // cols
-        for i, m in enumerate(rest):
-            col, row = divmod(i, per_col)
-            x, y = 40 + col * (col_w + 16), top + row * row_h
-            d.rounded_rectangle((x, y, x + col_w, y + row_h - 8), radius=10, fill=CARD)
-            name_size, state_size = max(12, int(row_h * 0.42)), max(11, int(row_h * 0.34))
-            state_width = int(d.textlength(state_label(m.state), font=_font(state_size))) + 2 * (state_size // 3) + 40
-            colour = WHITE if not view.banner else GRAY
-            d.text((x + 18, y + (row_h - 8 - name_size) // 2),
-                   _label(m, d, _font(name_size), col_w - state_width - 18), font=_font(name_size), fill=colour)
-            _state(d, x + col_w - 18, y + (row_h - 8 - state_size) // 2, state_size, m.state)
-    return img
-
-
-def _tile(img, d, box, member: Member, mascot, now: float, banner: bool, lead: bool = False) -> None:
-    """Cartão de um membro: o mascote à esquerda (camada nativa em WORKING, estático em UNKNOWN) e nome + estado ao lado."""
-    outline = (GOLD if not banner else DIM) if lead else None
-    d.rounded_rectangle((box.x, box.y, box.x + box.w, box.y + box.h), radius=14, fill=CARD, outline=outline,
-                        width=4 if lead else 0)
-    mw, mh = mascot.size
-    layer = mascot.layer(now)
-    img.paste(layer, (box.x + 12, box.y + (box.h - mh) // 2), layer)
-    tx = box.x + 12 + mw + 16
-    tw = box.x + box.w - 14 - tx
-    name_size = max(12, min(44 if lead else 30, int(box.h * (0.22 if lead else 0.17))))
-    state_size = max(11, int(name_size * (0.9 if lead else 0.8)))
-    y0 = box.y + box.h // 2 - name_size - (6 if lead else 2)
-    if lead:
-        d.text((tx, box.y + 12), "LÍDER", font=_font(20), fill=GOLD if not banner else DIM)
-    d.text((tx, y0), _label(member, d, _font(name_size), tw), font=_font(name_size), fill=WHITE if not banner else GRAY)
-    label_w = int(d.textlength(state_label(member.state), font=_font(state_size)))
-    _state(d, tx + label_w + 3 * (state_size // 3), y0 + name_size + 10, state_size, member.state)   # alinhado à esquerda
-
-
-USAGE_RED = (248, 113, 113)       # franquia baixa: vermelho legível sobre o cartão, distinto do ALERT das falhas
-
-
-def usage_color(percent: int):
-    """Verde acima de 50, amarelo acima de 20 até 50, vermelho até 20."""
-    import echo_orbit as eo_
-    return eo_.GREEN if percent > 50 else eo_.GOLD_RING if percent > 20 else USAGE_RED
-
-
-def render_mascot_view(view: View, mascots: List, geom, now: float):
-    """Quadro 1280x720 com um Mascotinho por membro (mesma ordem de `view.members`) em `now` (relógio monotônico).
-    Composição orbital (echo_orbit) quando couber; senão a grade legível, sem omitir ninguém."""
-    if geom.layout == "orbit":
-        import echo_orbit
-        return echo_orbit.render(view, mascots, geom, now)
-    img, d = _canvas(view)
-    if view.banner:   # faixa reservada (a geometria já a considera): os mascotes não mudam de lugar
-        d.rectangle((0, 100, W, 142), fill=RED)
-        d.text((40, 106), _fit(d, view.banner, _font(26), W - 80), font=_font(26), fill=WHITE)
-    rest = iter(geom.tiles)
-    for member, mascot in zip(view.members, mascots):
-        _tile(img, d, geom.lead if member.lead else next(rest), member, mascot, now, bool(view.banner), member.lead)
-    return img
-
-
-def to_native(img, flip: bool = False):
-    """Paisagem 1280x720 -> 720x1280 do painel, pela convenção do Ombro (ROTATE_270; ROTATE_90 com --flip)."""
-    transpose = getattr(Image, "Transpose", Image)
-    return img.transpose(transpose.ROTATE_90 if flip else transpose.ROTATE_270)
-
-
-# ---------------------------------------------------------------- driver do Ombro (referência pinada)
-class Refused(Exception):
-    """Recusa segura: nada foi assumido."""
-
-
-def load_ombro(directory: Path, pins: Optional[Dict[str, str]] = None) -> types.SimpleNamespace:
-    """Lê uma vez os arquivos pinados do Ombro, confere o SHA-256 e executa esses mesmos bytes (sem sys.path, sem pycache)."""
-    pins = OMBRO_PINS if pins is None else pins
-    directory = Path(directory)
-    sources = {}
-    for name, digest in pins.items():
-        f = directory / name
-        if f.is_symlink() or not f.is_file():
-            raise Refused("referência do Ombro incompleta")
-        data = f.read_bytes()
-        if hashlib.sha256(data).hexdigest() != digest:
-            raise Refused("referência do Ombro diferente da pinada")
-        sources[name[:-3]] = (str(f), data)
-    loaded: List[str] = []
-    try:
-        for mod_name in ("logging_config", "usb_direto", "tur_usb"):
-            if mod_name not in sources:
-                continue
-            path, data = sources[mod_name]
-            module = types.ModuleType(mod_name)
-            module.__file__ = path
-            sys.modules[mod_name] = module
-            loaded.append(mod_name)
-            exec(compile(data, path, "exec"), module.__dict__)   # noqa: S102 - bytes já conferidos pelo hash
-    except ImportError:
-        for mod_name in loaded:
-            sys.modules.pop(mod_name, None)
-        raise Refused("dependência do driver ausente (Pillow)") from None
-    tur = sys.modules["tur_usb"]
-    return types.SimpleNamespace(procurar=tur.procurar, problema_nos_descritores=tur.problema_nos_descritores,
-                                 TransporteUsb=tur.TransporteUsb, TelaTurUsb=tur.TelaTurUsb, problema=tur.problema)
-
-
-def acquire_screen(ombro):
-    """Exatamente uma TURZX 5,2" válida; zero, várias ou ocupada: recusa. Nunca derruba processo, reinicia ou muda brilho."""
-    if ombro.problema():
-        raise Refused("dependências USB ausentes (PyUSB, libusb ou PyCryptodome)")
-    valid = [dev for dev in ombro.procurar() if ombro.problema_nos_descritores(dev) is None]
-    if not valid:
-        raise Refused("nenhuma TURZX 1cbe:0050 válida encontrada")
-    if len(valid) > 1:
-        raise Refused("mais de uma TURZX 1cbe:0050 válida: recusado")
-    tela = ombro.TelaTurUsb(ombro.TransporteUsb(valid[0]))
-    try:
-        tela.abrir()          # em falha, o driver já libera o que abriu
-    except Exception:  # noqa: BLE001 - ocupada, sem permissão ou sem resposta: recusa, sem insistir
-        raise Refused("tela ocupada ou sem resposta: recusado (libere-a no Ombro e tente de novo)") from None
-    return tela
-
-
 def _send(tela, view: View, flip: bool) -> None:
     tela.enviar_imagem(to_native(render_view(view), flip))
-
-
-def start(args, err, ombro=None):
-    """Passos iniciais comuns (driver pinado, composição lida UMA vez, tela assumida). Devolve (código, None) se recusou,
-    ou (None, (tela, cid, canal, líder, membros, ids, geração))."""
-    cid = args.channel_id
-    try:
-        ombro = ombro or load_ombro(args.ombro_dir)
-        gen0, (channel, lead, members) = eo._read_openbot(eo._roster_query(("id", cid)))
-        ids = [m[0] for m in members]
-        tela = acquire_screen(ombro)
-    except Refused as e:
-        print("recusado: %s." % e, file=err)
-        return 6, None
-    except PermissionError:
-        print("recusado: caminho do banco do OpenBot sem os controles exigidos.", file=err)
-        return 3, None
-    except eo.SourceUnavailable as e:
-        print("INDISPONÍVEL: fonte do OpenBot (%s); nada foi assumido." % e, file=err)
-        return 4, None
-    except eo.SourceError as e:
-        print("erro: %s." % e, file=err)
-        return 5, None
-    return None, (tela, cid, channel, lead, members, ids, gen0)
 
 
 def run_usb(args, err, ombro=None, sleep: Callable[[float], None] = time.sleep) -> int:
@@ -564,7 +166,7 @@ def main(argv: Optional[List[str]] = None, out=None, err=None, ombro=None, sleep
         p.error("--usb exige --screen-released: um humano precisa liberar a tela no Ombro antes")
     if not math.isfinite(args.interval) or args.interval < MIN_INTERVAL_S:
         p.error("--interval deve ser finito e >= %s s" % MIN_INTERVAL_S)
-    import echo_runtime as rt         # import tardio: o runtime importa este módulo
+    import echo_runtime as rt         # import tardio: só o modo USB precisa do runtime
     lock = rt.InstanceLock()          # uma instância por usuário: o serviço instalado e este modo físico se excluem
     try:
         lock.acquire()

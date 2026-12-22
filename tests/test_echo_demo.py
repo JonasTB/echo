@@ -1,7 +1,9 @@
 """Testes SINTÉTICOS da demo (prévia PNG e tela USB): sem USB, sem banco real, sem rede."""
+import ast
 import hashlib
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -14,7 +16,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import echo_demo as ed  # noqa: E402
+import echo_draw as dr  # noqa: E402
 import echo_observer as eo  # noqa: E402
+import echo_screen as sc  # noqa: E402
+import echo_view as ev  # noqa: E402
 import test_echo_observer as t  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
@@ -49,7 +54,7 @@ class Preview(unittest.TestCase):
         png = self.d / "p.png"
         out = io.StringIO()
         with mock.patch.object(eo, "_read_openbot", side_effect=AssertionError("SQLite")), \
-                mock.patch.object(ed, "load_ombro", side_effect=AssertionError("USB")):
+                mock.patch.object(sc, "load_ombro", side_effect=AssertionError("USB")):
             self.assertEqual(ed.main(["--preview", str(png)], out=out), 0)
         img = Image.open(png)
         self.assertEqual(img.size, (1280, 720))
@@ -133,7 +138,7 @@ class Loader(unittest.TestCase):
 
     def test_loads_pinned_bytes_without_sys_path_or_pycache(self):
         before = list(sys.path)
-        ns = ed.load_ombro(self.d, self.pins)
+        ns = sc.load_ombro(self.d, self.pins)
         self.assertEqual(sys.path, before)
         self.assertEqual(ns.procurar(), [])
         self.assertEqual([p.name for p in self.d.iterdir() if p.name == "__pycache__"], [])
@@ -141,15 +146,15 @@ class Loader(unittest.TestCase):
     def test_hash_mismatch_missing_and_symlink_are_refused_before_executing_anything(self):
         (self.d / "usb_direto.py").write_text("raise SystemExit('executou')\n")
         with self.assertRaises(ed.Refused):
-            ed.load_ombro(self.d, self.pins)
+            sc.load_ombro(self.d, self.pins)
         (self.d / "usb_direto.py").unlink()
         with self.assertRaises(ed.Refused):
-            ed.load_ombro(self.d, self.pins)
+            sc.load_ombro(self.d, self.pins)
         real = self.d / "real.py"
         real.write_text(FAKE_FILES["usb_direto.py"])
         os.symlink(real, self.d / "usb_direto.py")
         with self.assertRaises(ed.Refused):
-            ed.load_ombro(self.d, self.pins)
+            sc.load_ombro(self.d, self.pins)
 
     @unittest.skipUnless((OMBRO / "tur_usb.py").is_file(), "referência do Ombro ausente")
     def test_real_pinned_ombro_reference_imports_and_exposes_the_four_pieces_without_touching_usb(self):
@@ -157,7 +162,7 @@ class Loader(unittest.TestCase):
         before = {m for m in ("numpy", "psutil", "mascotinhos") if m in sys.modules}   # outros testes podem já ter importado
         with mock.patch.dict(os.environ, {"OMBRO_SEM_USB": "1"}):
             try:
-                ns = ed.load_ombro(OMBRO)
+                ns = sc.load_ombro(OMBRO)
             except ed.Refused as e:
                 self.skipTest(str(e))           # outra referência no disco: o pino é que manda
             self.assertEqual(ns.procurar(), [])  # trava do Ombro: nada é enumerado
@@ -376,6 +381,57 @@ class Run(unittest.TestCase):
         self.assertEqual(working, {"a-1": "codex"})
         self.assertEqual(len(gen), 2)
         self.assertEqual(eo.OPENBOT_INTERVAL_S, 0.5)                 # watch contínuo preservado
+
+
+class Modules(unittest.TestCase):
+    """Fronteiras entre os módulos do Echo (CP 027-B)."""
+
+    @staticmethod
+    def local_imports():
+        """Módulo -> módulos do Echo que ele importa, contando os imports dentro de funções."""
+        local = {p.stem for p in ROOT.glob("echo_*.py")}
+        graph = {}
+        for m in local:
+            nodes = list(ast.walk(ast.parse((ROOT / (m + ".py")).read_text(encoding="utf-8"))))
+            names = [a.name for n in nodes if isinstance(n, ast.Import) for a in n.names]
+            names += [n.module for n in nodes if isinstance(n, ast.ImportFrom) and n.module]
+            graph[m] = {n.split(".")[0] for n in names} & local
+        return graph
+
+    def test_imports_have_no_cycle_and_nothing_depends_on_the_command(self):
+        graph = self.local_imports()
+        reach = {}
+        for m in graph:
+            seen, todo = set(), [m]
+            while todo:
+                for n in graph[todo.pop()] - seen:
+                    seen.add(n)
+                    todo.append(n)
+            reach[m] = seen
+        self.assertEqual(sorted(m for m in graph if m in reach[m]), [], "ciclo de imports")
+        self.assertEqual(sorted(m for m in graph if "echo_demo" in graph[m]), [])
+        self.assertEqual(graph["echo_draw"], {"echo_observer"})
+        self.assertEqual(graph["echo_screen"], {"echo_observer"})
+        self.assertEqual(graph["echo_view"], {"echo_draw", "echo_observer", "echo_orbit", "echo_usage_base"})
+        listed = next(ln for ln in (ROOT / "install.sh").read_text(encoding="utf-8").splitlines() if ln.startswith("for f in echo_"))
+        missing = {m + ".py" for m in reach["echo_demo"] | {"echo_demo"}} - set(listed.split())
+        self.assertEqual(sorted(missing), [], "módulos do comando echo_demo fora do instalador")
+
+    def test_echo_demo_still_offers_the_moved_names_as_the_same_objects(self):
+        moved = {dr: "CARD GOLD GRAY GREEN H RED USAGE_RED W _Pen state_label usage_color waiting_note",
+                 sc: "BACKOFF_MAX_S DEFAULT_INTERVAL_S MIN_INTERVAL_S OMBRO_PINS Refused acquire_screen start",
+                 ev: "DISPLAY_NAMES View build_view display_name provider_labels render_mascot_view render_view to_native"}
+        for module, names in moved.items():
+            for name in names.split():
+                self.assertIs(getattr(ed, name), getattr(module, name), name)
+        self.assertFalse(hasattr(ed, "load_ombro"))       # um teste que substitua o alvo antigo precisa quebrar, não passar em vão
+
+    def test_modules_import_without_pillow(self):
+        code = ("import sys; sys.modules['PIL'] = None; sys.path.insert(0, %r)\n"
+                "import echo_observer, echo_draw, echo_view, echo_screen, echo_demo, echo_runtime\n"
+                "assert 'echo_orbit' not in sys.modules\nprint('ok')" % str(ROOT))
+        r = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "ok"), r.stderr)
 
 
 if __name__ == "__main__":

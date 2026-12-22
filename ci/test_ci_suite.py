@@ -116,7 +116,7 @@ class Driver(Base):
             ci.check_ombro(str(d), pins, "x", git_check=False)
 
     def test_pins_come_from_the_product_source(self):
-        pins = ci.ombro_pins(ci.REPO / "echo_demo.py")
+        pins = ci.ombro_pins(ci.REPO / "echo_screen.py")
         self.assertEqual(set(pins), set(ci.DRIVER_FILES))
 
 

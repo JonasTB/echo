@@ -1,9 +1,9 @@
 {
-  "_comment": "Reviewable CI expectations (CP 025). Changing any number here is a deliberate, reviewed act. Ombro file hashes live only in echo_demo.py (OMBRO_PINS); wheel pins only in requirements-demo.txt.",
+  "_comment": "Reviewable CI expectations (CP 025). Changing any number here is a deliberate, reviewed act. Ombro file hashes live only in echo_screen.py (OMBRO_PINS); wheel pins only in requirements-demo.txt.",
   "runner": {"system": "Darwin", "machine": "arm64"},
   "python": "3.14.7",
   "ombro_commit": "f48d6a44bbb059930d7a136ab64c4a6363cdff53",
-  "tests_total": 605,
+  "tests_total": 608,
   "tests_per_module": {
     "test_echo_agy_usage": 57,
     "test_echo_associations": 20,
@@ -11,7 +11,7 @@
     "test_echo_capture": 35,
     "test_echo_codex_usage": 54,
     "test_echo_cp011": 15,
-    "test_echo_demo": 20,
+    "test_echo_demo": 23,
     "test_echo_grok_usage": 29,
     "test_echo_identity": 17,
     "test_echo_installer": 58,

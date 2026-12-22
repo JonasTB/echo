@@ -62,12 +62,12 @@ def parse_requirements(text: str) -> Dict[str, str]:
     return pins
 
 
-def ombro_pins(echo_demo: Path) -> Dict[str, str]:
+def ombro_pins(source: Path) -> Dict[str, str]:
     """OMBRO_PINS read by AST from the product source, so there is a single source of truth."""
-    for node in ast.parse(echo_demo.read_text(encoding="utf-8")).body:
+    for node in ast.parse(source.read_text(encoding="utf-8")).body:
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "OMBRO_PINS" for t in node.targets):
             return ast.literal_eval(node.value)
-    raise Gate("OMBRO_PINS não encontrado em echo_demo.py")
+    raise Gate(f"OMBRO_PINS não encontrado em {source.name}")
 
 
 def check_runner(expected: dict, system: Optional[str] = None, machine: Optional[str] = None) -> str:
@@ -140,7 +140,7 @@ def preflight(expected: Optional[dict] = None, repo: Path = REPO, ombro: Optiona
     except ImportError as e:
         raise Gate(f"módulo obrigatório não importa: {e}") from None
     lines.append("echo_mascots.available() = True")
-    commit = check_ombro(ombro, ombro_pins(repo / "echo_demo.py"), expected["ombro_commit"])
+    commit = check_ombro(ombro, ombro_pins(repo / "echo_screen.py"), expected["ombro_commit"])
     lines.append(f"ombro {commit} + 3 SHA-256 conferidos")
     return lines
 

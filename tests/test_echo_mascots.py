@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import echo_demo as ed  # noqa: E402
+import echo_screen as sc  # noqa: E402
 import echo_grok_usage as eg  # noqa: E402
 import echo_mascots as em  # noqa: E402
 import echo_orbit  # noqa: E402
@@ -987,7 +988,7 @@ class DozeSession(unittest.TestCase):
             if len(frames) >= 5:
                 stop.set()
 
-        real = es.ed.build_view
+        real = es.ev.build_view
 
         def spy(*a, **k):
             view = real(*a, **k)
@@ -996,7 +997,7 @@ class DozeSession(unittest.TestCase):
 
         args = argparse.Namespace(fps=15, interval=1.0, flip=False, metrics=False, capture=False)
         comp = ("canal", "m1", [("m1", "A")], ["m1"], "g", "cid")
-        with mock.patch.object(es.Acquirer, "run", put_doze), mock.patch.object(es.ed, "build_view", spy):
+        with mock.patch.object(es.Acquirer, "run", put_doze), mock.patch.object(es.ev, "build_view", spy):
             es.session(args, io.StringIO(), Screen(), comp, stop, clock=lambda: now[0], pace=pace)
         self.assertEqual(len(frames), 6)                                    # cinco animados e a despedida
         self.assertEqual(states[0], ("UNKNOWN",))
@@ -1322,7 +1323,7 @@ class Cli(unittest.TestCase):
     def test_mascot_preview_png_and_argument_rules(self):
         png = self.d / "m.png"
         with mock.patch.object(eo, "_read_openbot", side_effect=AssertionError("SQLite")), \
-                mock.patch.object(ed, "load_ombro", side_effect=AssertionError("USB")):
+                mock.patch.object(sc, "load_ombro", side_effect=AssertionError("USB")):
             self.assertEqual(ed.main(["--preview", str(png), "--mascots", "--at", "1.7"], out=io.StringIO()), 0)
         with Image.open(png) as shown:
             self.assertEqual(shown.size, (1280, 720))

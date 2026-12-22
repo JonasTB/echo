@@ -1,6 +1,6 @@
 """Echo CP 015: painel Provider Usage (166 px fixos), um cartão por provedor, só desenho.
 
-Não coleta nada: recebe o que `echo_demo.build_view` já entrega (nomes em uso, cartão do Grok, cartões de Antigravity e
+Não coleta nada: recebe o que `echo_view.build_view` já entrega (nomes em uso, cartão do Grok, cartões de Antigravity e
 Codex por janela) e os junta POR PROVEDOR: anel externo = janela mais curta (5H), anel interno = semanal (7D), um só
 anel quando só há uma janela; com três (OpenCode Go), o mensal é o anel mais interno. Cada anel tem a cor da própria franquia restante. Nada é inventado: janela, percentual e
 reset aparecem só se vieram da coleta; janela vencida mostra "—" e "desatualizado", nunca o percentual antigo.
@@ -16,7 +16,7 @@ from typing import Dict, List, Optional, Tuple
 
 from PIL import Image, ImageDraw
 
-import echo_demo as ed
+import echo_draw as dr
 import echo_mascots as em
 
 BG, PANEL, PANEL_EDGE, CARD, CARD_EDGE = (9, 11, 18), (15, 16, 24), (34, 38, 52), (22, 26, 35), (32, 37, 50)
@@ -151,13 +151,13 @@ def _rings(size: int, percents: Tuple[Optional[int], ...], state: str):
         radii = [r, r - stroke - stroke * 0.62]
         disc = max(4.0, radii[1] - stroke * 1.32)
     live = [p for p in percents if p is not None]
-    tint = ed.usage_color(live[-1]) if live else STALE_RING
+    tint = dr.usage_color(live[-1]) if live else STALE_RING
     d.ellipse((c - disc, c - disc, c + disc, c + disc), fill=_tint(tint) + (255,))
     for radius, percent in zip(radii, percents):
         if percent is None:                                    # vencida: sem valor antigo, só o tracejado âmbar
             _arc(d, c, c, radius, stroke, 0, STALE_RING, STALE_RING, dashed=True)
         else:
-            _arc(d, c, c, radius, stroke, percent, ed.usage_color(percent), TRACK)
+            _arc(d, c, c, radius, stroke, percent, dr.usage_color(percent), TRACK)
     return tile.resize((size, size), _resample)
 
 
@@ -196,7 +196,7 @@ def _fit_option(d, options: List[str], font, width: int) -> str:
     for t in options:
         if d.textlength(t, font=font) <= width:
             return t
-    return ed._fit(d, options[-1], font, width) if options else ""
+    return dr._fit(d, options[-1], font, width) if options else ""
 
 
 SIZES = {"large": dict(title=19, group=13, win=17, pct=36, ring=76), "small": dict(title=16, group=12, win=15, pct=31, ring=70)}
@@ -211,16 +211,16 @@ def _draw_card(panel, d, box, card: ProviderCard, n: int) -> None:
         return _draw_chip(d, box, card)
     sz = SIZES["large" if n <= 4 else "small"]
     pad, live = 10, card.state == "ok"
-    f_title, f_group, f_win, f_pct, f_reset = (ed._font_bold(sz["title"]), ed._font(sz["group"]), ed._font_bold(sz["win"]),
-                                                ed._font_bold(sz["pct"]), ed._font(RESET_PT))
+    f_title, f_group, f_win, f_pct, f_reset = (dr._font_bold(sz["title"]), dr._font(sz["group"]), dr._font_bold(sz["win"]),
+                                                dr._font_bold(sz["pct"]), dr._font(RESET_PT))
     base = y + 8 + round(sz["title"] * 0.86)
     group_w = 0
     if live and card.group:
         title_w = int(d.textlength(card.name, font=f_title))
-        text = ed._fit(d, card.group, f_group, max(int(w * 0.3), w - 2 * pad - title_w - 10))
+        text = dr._fit(d, card.group, f_group, max(int(w * 0.3), w - 2 * pad - title_w - 10))
         group_w = int(d.textlength(text, font=f_group))
         d.text((x + w - pad - group_w, base), text, font=f_group, fill=GROUP, anchor="ls")
-    d.text((x + pad, base), ed._fit(d, card.name, f_title, w - 2 * pad - (group_w + 8 if group_w else 0)), font=f_title,
+    d.text((x + pad, base), dr._fit(d, card.name, f_title, w - 2 * pad - (group_w + 8 if group_w else 0)), font=f_title,
            fill=WHITE if live else MUTED, anchor="ls")
     top, bottom = y + 8 + sz["title"] + 4, y + h - 26
     body = bottom - top
@@ -234,7 +234,7 @@ def _draw_card(panel, d, box, card: ProviderCard, n: int) -> None:
                fill=STALE_TEXT if card.state == "stale" else MUTED, anchor="ms")
     else:
         if len(card.windows) == 3:                   # três linhas no mesmo corpo: percentual menor, sem sobrepor
-            f_win, f_pct = ed._font_bold(THREE["win"]), ed._font_bold(THREE["pct"])
+            f_win, f_pct = dr._font_bold(THREE["win"]), dr._font_bold(THREE["pct"])
             sz = dict(sz, pct=THREE["pct"])
         shown = [wi.label for wi in card.windows]
         texts = ["%d%%" % wi.percent if wi.percent is not None else "—" for wi in card.windows]
@@ -256,14 +256,14 @@ def _draw_card(panel, d, box, card: ProviderCard, n: int) -> None:
 def _draw_chip(d, box, card: ProviderCard) -> None:
     """Contingência: nome e situação em uma linha (nunca é o caso com os cinco provedores conhecidos)."""
     x, y, w, h = box
-    font = ed._font_bold(15)
+    font = dr._font_bold(15)
     if card.state == "ok":
         value = "/".join("%d%%" % wi.percent if wi.percent is not None else "—" for wi in card.windows)
     else:
         value = "—"
-    vw = int(d.textlength(value, font=ed._font(15)))
-    d.text((x + 10, y + h // 2), ed._fit(d, card.name, font, w - 28 - vw), font=font, fill=WHITE, anchor="lm")
-    d.text((x + w - 10, y + h // 2), value, font=ed._font(15), fill=MUTED if card.state != "ok" else RESET, anchor="rm")
+    vw = int(d.textlength(value, font=dr._font(15)))
+    d.text((x + 10, y + h // 2), dr._fit(d, card.name, font, w - 28 - vw), font=font, fill=WHITE, anchor="lm")
+    d.text((x + w - 10, y + h // 2), value, font=dr._font(15), fill=MUTED if card.state != "ok" else RESET, anchor="rm")
 
 
 @lru_cache(maxsize=8)
@@ -272,11 +272,11 @@ def _panel(cards: Tuple[ProviderCard, ...], message: str):
     os textos tenham a posição final) e recortado; o recorte é o que fica no cache."""
     box = em.FOOTER
     canvas = Image.new("RGB", (em.W, em.H), BG)
-    d = ed._Pen(ImageDraw.Draw(canvas))
+    d = dr._Pen(ImageDraw.Draw(canvas))
     d.rounded_rectangle((box.x, box.y, box.x + box.w - 1, box.y + box.h - 1), radius=14, fill=PANEL, outline=PANEL_EDGE, width=1)
-    d.text((box.x + 12, box.y + 7), TITLE, font=ed._font(12), fill=MUTED)
+    d.text((box.x + 12, box.y + 7), TITLE, font=dr._font(12), fill=MUTED)
     if message or not cards:
-        d.text((box.x + 16, box.y + 52), message or "Nenhum provedor em uso no momento", font=ed._font(16), fill=UNAVAIL_TEXT)
+        d.text((box.x + 16, box.y + 52), message or "Nenhum provedor em uso no momento", font=dr._font(16), fill=UNAVAIL_TEXT)
     else:
         for card, b in zip(cards, em.provider_slots(len(cards), box)):
             _draw_card(canvas, d, (b.x, b.y, b.w, b.h), card, len(cards))

@@ -8,7 +8,7 @@ v1.0.0 does not update the driver. The pin stays Ombro Screen `f48d6a44bbb059930
 | `usb_direto.py` | `0b8f43fa6969e2d1e51be2bc7409dad362af26894ea4393379060ccd74fd16ee` |
 | `tur_usb.py` | `3638a709b49e2f8a8c402e5396f0fcad04aa3bdd3712ecf5240d8729bd099567` |
 
-The same map is `OMBRO_PINS` in `echo_demo.py`. `install.sh` copies those files, then `echo_runtime.py verify-driver` refuses any other bytes. Python wheels in `requirements-demo.txt` stay hash-pinned for the platform that was checked: macOS on Apple silicon.
+The same map is `OMBRO_PINS` in `echo_screen.py`. `install.sh` copies those files, then `echo_runtime.py verify-driver` refuses any other bytes. Python wheels in `requirements-demo.txt` stay hash-pinned for the platform that was checked: macOS on Apple silicon.
 
 ## Later update
 
