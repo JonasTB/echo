@@ -10,10 +10,8 @@ Ctrl-C ou falha: para a aquisição (join), envia um quadro "ECHO ENCERRADO" e l
 sem IDs, nomes ou conteúdo.
 """
 import json
-import math
 import os
 import subprocess
-import sys
 import threading
 import time
 from dataclasses import dataclass, replace

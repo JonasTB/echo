@@ -8,13 +8,22 @@ Maintenance after v1.0.0. Record each accepted change here, under a heading, bef
 
 ### Added
 
-- Quality workflow on macOS arm64 with Python 3.14.7: a pinned Ombro driver, 565 discovered tests with no unexpected skips, static checks, and informative coverage. Runs only on pushes to `maintenance/cp025`. See [docs/ci.md](docs/ci.md). One installer test now checks the prerequisite text in the published README and `docs/install.md`.
+- Quality workflow on macOS arm64 with Python 3.14.7: a pinned Ombro driver, the exact test inventory of `ci/expected.json` with no unexpected skips, static checks, and informative coverage. Runs on pushes to `maintenance/**` and on pull requests that target those branches. See [docs/ci.md](docs/ci.md). One installer test now checks the prerequisite text in the published README and `docs/install.md`.
+- `echoctl status --verbose` shows the last recorded event of each quota provider. It is history from the log, not the current state.
+- Contract tests that pin the parts of the OpenBot SQLite schema that Echo reads.
+- Release history, compatibility notes, and maintenance guidance in `docs/`.
 
 ### Changed
 
 - The four quota collectors now share `echo_usage_base.py` instead of depending on the Grok collector. Limits, timeouts, messages, and cards are the same.
+- Timing tests for capture and Mascotinhos no longer depend on machine speed.
 
 ### Fixed
+
+- A running turn with a missing or non-text id makes the reading unavailable instead of showing a wrong count.
+- Agent and channel names that are not text are ignored.
+- The Codex child process gets a chance to exit on end of input before Echo terminates it.
+- A request to reload the source stays visible to the service until the session ends.
 
 ## 1.0.0
 

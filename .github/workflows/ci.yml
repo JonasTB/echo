@@ -67,7 +67,7 @@ jobs:
       - name: Static checks (Python and shell syntax, JSON, asset hashes)
         run: python ci/ci_suite.py static
 
-      - name: Full suite (565 cases, zero unexpected skips) with informative coverage
+      - name: Full suite (cases in ci/expected.json, zero unexpected skips) with informative coverage
         env:
           ECHO_OMBRO_SRC: ${{ github.workspace }}/ombro-src
         run: python ci/ci_suite.py suite --json "$RUNNER_TEMP/suite-report.json"

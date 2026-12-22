@@ -9,7 +9,7 @@ Desenho em 1x e `mascot.layer(now)` nativo; só anéis, órbitas e ligações us
 """
 import math
 from functools import lru_cache
-from typing import List, Optional, Tuple
+from typing import List
 
 from PIL import Image, ImageDraw
 
