@@ -10,13 +10,15 @@ Every agent. Every event. In sight.
 
 Echo is a local, read-only monitor for one TURZX 5.2 inch USB panel. It draws an OpenBot channel as orbital Mission Control. It does not send prompts, change tasks, or keep conversation text.
 
-![Live capture. Mission Control on the panel. The four supported cards are Antigravity, Codex, Grok, and OpenCode Go. Claude is shown as unavailable.](docs/assets/hero-mission-control-real.png)
+![Synthetic demo. Mission Control with six agents, and CPU and RAM in the channel bar. The four supported cards are Antigravity, Codex, Grok, and OpenCode Go. Claude is shown as unavailable.](docs/assets/hero-mission-control.png)
 
-![Live capture, 2 frames per second. The same panel in motion.](docs/assets/live-mission-control.gif)
+![Synthetic demo, 2 frames per second. The same panel in motion.](docs/assets/mission-control.gif)
+
+All pictures are drawn by the Echo v1.2.0 renderer with sample data. They are not live captures.
 
 ## Synthetic episodes
 
-These two loops are rendered examples. They are not the live capture.
+These two loops show the other states.
 
 ![Synthetic demo. Waiting, quiet, doze, and transitions.](docs/assets/demo-mission-control.gif)
 

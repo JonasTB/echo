@@ -41,7 +41,7 @@ Use only your own local agent IDs on your machine. Never commit `identities.json
 
 ## Visual States on the TURZX 5.2" Panel
 
-![Reference sheet of Echo v1.0.0 visual states: Working, Waiting, Unknown (quiet and doze), and Source Unavailable](assets/states-gallery.png)
+![Reference sheet of Echo v1.2.0 visual states: Working, Waiting, Unknown (quiet and doze), and Source Unavailable](assets/states-gallery.png)
 
 - **Working (`WORKING`):** uniform working expression across all 12 shapes and both sizes (lead and satellites) — round eyes with highlight, occasional glances, blinks, subtle body motion, activity bar, and gear.
 - **Waiting (`ESPERANDO VOCÊ`):** attention pose when the snapshot reports a turn waiting for human input; takes precedence over decorative doze.
