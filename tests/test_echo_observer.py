@@ -728,9 +728,11 @@ class OpenBotRoster(Base):
         self.n += 1
         t, th, ps = "rt-%d" % self.n, "rth-%d" % self.n, "rps-%d" % self.n
         self.w.execute("INSERT INTO projection_threads VALUES(?,?,?)", (th, aid, t))
-        self.w.execute("INSERT INTO projection_channel_contexts VALUES(?,?,?)", (th, aid, cid))
+        if cid is not None:                                             # None = conversa privada: sem contexto de canal
+            self.w.execute("INSERT INTO projection_channel_contexts VALUES(?,?,?)", (th, aid, cid))
         self.w.execute("INSERT INTO projection_provider_sessions VALUES(?,?,?,?)", (ps, th, provider, "active"))
         self.w.execute("INSERT INTO projection_turns VALUES(?,?,?,?)", (t, th, ps, status))
+        return th, t
 
     def run_r(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -812,7 +814,9 @@ class OpenBotRoster(Base):
     def test_member_without_turn_duplicate_names_leader_model_and_effective_provider(self):
         self.basic()
         self.work("a-1", provider="codex")
-        self.work("a-3", cid="outro-canal", provider="grok")           # turno de outro canal não conta
+        self.work("a-3", cid="outro-canal", provider="grok")           # turno de outro canal conta (v1.2.1)
+        self.agent("a-9", "De Fora")
+        self.work("a-9", cid="chan-r")                                 # quem não é da composição não conta nem aparece
         self.work("a-2", provider="claude", status="completed")        # não running não conta
         code, out, err = self.run_r("--channel-id", "chan-r")
         self.assertEqual(code, 0, err)
@@ -820,7 +824,10 @@ class OpenBotRoster(Base):
         self.assertEqual(len(members), 3)
         self.assertEqual(len([l for l in members if "nome=Maestro" in l and "nome duplicado" in l]), 2)
         working = [l for l in members if "estado=WORKING" in l]
-        self.assertEqual(len(working), 1)
+        self.assertEqual(len(working), 2)
+        self.assertIn("provedor_efetivo=grok", working[1])
+        self.assertIn("modelo=modelo-n", working[1])
+        self.assertNotIn("De Fora", out)
         self.assertIn("provedor_efetivo=codex", working[0])
         self.assertIn("modelo=modelo-m", working[0])
         self.assertIn("lider", working[0])

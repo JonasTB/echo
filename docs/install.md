@@ -2,7 +2,7 @@
 
 English first. A seção em português vem depois.
 
-These steps install the v1.2.0 tree for one user. They do not need sudo. Run them once.
+These steps install the v1.2.1 tree for one user. They do not need sudo. Run them once.
 
 ## Requirements
 
@@ -18,12 +18,12 @@ git clone https://github.com/jvrodrigs/ombro-screen.git
 git -C ombro-screen checkout --detach f48d6a44bbb059930d7a136ab64c4a6363cdff53
 git -C ombro-screen status --short
 brew install python
-git clone --branch v1.2.0 https://github.com/JonasTB/echo.git
+git clone --branch v1.2.1 https://github.com/JonasTB/echo.git
 cd echo
 ./install.sh --channel-id CHANNEL --ombro-src ../ombro-screen
 ```
 
-`CHANNEL` is the OpenBot channel this panel should show. It is not printed on the panel.
+`CHANNEL` is the OpenBot channel whose members this panel should show. It defines who appears, not where activity counts: the state of each member covers every channel and private chat. It is not printed on the panel.
 
 The installer copies Echo to `~/Library/Application Support/Echo`, installs pinned dependencies, and only then swaps the LaunchAgent. If the new process does not stay up, the previous version returns.
 
@@ -35,11 +35,11 @@ Run the installer of the version you want, from its tag. From an existing clone 
 
 ```sh
 git fetch --tags
-git checkout --detach v1.2.0
+git checkout --detach v1.2.1
 ./install.sh --channel-id CHANNEL --ombro-src ../ombro-screen
 ```
 
-Pass the same options as before. The installer does not remember them. To go back, use `v1.1.0` in the same steps. `identities.json` and the logs stay in both directions. Do not uninstall to change versions. `echoctl status --verbose` does not exist in v1.0.0.
+Pass the same options as before. The installer does not remember them. To go back, use `v1.2.0` in the same steps. `identities.json` and the logs stay in both directions. Do not uninstall to change versions. `echoctl status --verbose` does not exist in v1.0.0.
 
 ## Customize
 
@@ -97,20 +97,22 @@ Instale uma vez, sem sudo.
 git clone https://github.com/jvrodrigs/ombro-screen.git
 git -C ombro-screen checkout --detach f48d6a44bbb059930d7a136ab64c4a6363cdff53
 brew install python
-git clone --branch v1.2.0 https://github.com/JonasTB/echo.git
+git clone --branch v1.2.1 https://github.com/JonasTB/echo.git
 cd echo
 ./install.sh --channel-id CANAL --ombro-src ../ombro-screen
 ```
+
+`CANAL` é o canal do OpenBot cujos integrantes a tela deve mostrar. Ele define quem aparece, não onde a atividade conta: o estado de cada integrante vale em todos os canais e conversas privadas. Ele não é impresso na tela.
 
 Para atualizar, rode o instalador da versão desejada a partir da tag, em um clone sem alterações locais:
 
 ```sh
 git fetch --tags
-git checkout --detach v1.2.0
+git checkout --detach v1.2.1
 ./install.sh --channel-id CANAL --ombro-src ../ombro-screen
 ```
 
-Repita as mesmas opções de antes; o instalador não as guarda. Para voltar, use `v1.1.0` nos mesmos passos. O `identities.json` e os logs ficam nos dois sentidos. Não desinstale para trocar de versão. `echoctl status --verbose` não existe na v1.0.0.
+Repita as mesmas opções de antes; o instalador não as guarda. Para voltar, use `v1.2.0` nos mesmos passos. O `identities.json` e os logs ficam nos dois sentidos. Não desinstale para trocar de versão. `echoctl status --verbose` não existe na v1.0.0.
 
 A personalização fica em `~/Library/Application Support/Echo/identities.json`, modo `0600`. O Echo lê esse arquivo só na partida. O exemplo acima usa identificadores fictícios.
 

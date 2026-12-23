@@ -279,16 +279,19 @@ class Run(unittest.TestCase):
         self.assertFalse(hasattr(tela, "definir_brilho"))
         self.assertEqual(err, "")
 
-    def test_other_channel_not_running_and_non_members_do_not_count(self):
+    def test_not_running_and_non_members_do_not_count_but_another_channel_does(self):
+        self.run_usb(["stop"])
+        quiet = FakeTela.instances[0].frames[0]
+        FakeTela.instances.clear()
         self.rb.agent("a-9", "Fora")
-        self.rb.work("a-2", cid="outro-canal")
         self.rb.work("a-3", status="completed")
         self.rb.work("a-9")
         code, _, _ = self.run_usb(["stop"])
         self.assertEqual(code, 0)
         base = FakeTela.instances[0].frames[0]
         FakeTela.instances.clear()
-        self.rb.work("a-2")                                          # agora sim: turno running neste canal
+        self.assertEqual(base, quiet)
+        self.rb.work("a-2", cid="outro-canal")                       # agora sim: turno running de um membro, em qualquer canal
         self.run_usb(["stop"])
         self.assertNotEqual(FakeTela.instances[0].frames[0], base)
 

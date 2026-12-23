@@ -12,35 +12,41 @@ import echo_demo as ed  # noqa: E402
 import echo_mascots as em  # noqa: E402
 import echo_stream as es  # noqa: E402
 
-SCHEMA = "CREATE TABLE projection_thread_messages(thread_id TEXT, message_id TEXT, item_type TEXT, message_json TEXT);"
+SCHEMA = "CREATE TABLE projection_thread_messages(thread_id TEXT, turn_id TEXT, message_id TEXT, item_type TEXT, message_json TEXT);"
 HIDDEN = "TEXTO-DA-PERGUNTA-E-RESPOSTA"
 PENDING = object()
 
 
-class Query(a.Fixture):
+class Prompts(a.Fixture):
     def setUp(self):
         super().setUp()
         self.w.executescript(SCHEMA)
 
     def context(self, aid, thread, channel=a.CID, owner=None):
-        self.w.execute("INSERT INTO projection_threads VALUES(?,?,?)", (thread, owner or aid, None))
-        self.w.execute("INSERT INTO projection_channel_contexts VALUES(?,?,?)", (thread, aid, channel))
+        """Conversa com um turno em execução; channel=None é conversa privada."""
+        self.w.execute("INSERT INTO projection_threads VALUES(?,?,?)", (thread, owner or aid, "turno-" + thread))
+        self.w.execute("INSERT INTO projection_turns VALUES(?,?,?,?)", ("turno-" + thread, thread, None, "running"))
+        if channel is not None:
+            self.w.execute("INSERT INTO projection_channel_contexts VALUES(?,?,?)", (thread, aid, channel))
 
-    def prompt(self, thread, resolution=None, kind="question_prompt", raw=None, body=PENDING):
+    def prompt(self, thread, resolution=None, kind="question_prompt", raw=None, body=PENDING, turn=None):
         if body is PENDING:
             body = {"requestId": "r", "questions": [HIDDEN], "resolution": resolution}
         doc = {"text": HIDDEN, "questionPrompt": body}
-        self.w.execute("INSERT INTO projection_thread_messages VALUES(?,?,?,?)",
-                       (thread, "m", kind, raw if raw is not None else json.dumps(doc)))
+        self.w.execute("INSERT INTO projection_thread_messages VALUES(?,?,?,?,?)",
+                       (thread, turn or "turno-" + thread, "m", kind, raw if raw is not None else json.dumps(doc)))
 
     def waiting(self, ids=a.IDS):
         return eo.read_channel_attention(a.CID, list(ids))[3]
 
-    def test_only_unresolved_prompts_of_shown_members_in_this_channel_count(self):
+
+class Query(Prompts):
+    def test_only_unresolved_prompts_of_shown_members_count_in_any_context(self):
         for i, aid in enumerate(a.IDS):
             self.context(aid, "th-%d" % i)
-        self.context("a-1", "th-other", channel="outro")
+        self.context("a-6", "th-other", channel="outro")
         self.context("a-2", "th-foreign", owner="estranho")
+        self.context("a-3", "th-privada", channel=None)
         self.prompt("th-0")                                            # pendente
         self.prompt("th-0")
         self.prompt("th-1", {"status": "answered", "responses": HIDDEN})
@@ -50,9 +56,10 @@ class Query(a.Fixture):
         self.prompt("th-5", body="texto")
         self.prompt("th-other")
         self.prompt("th-foreign")
-        self.prompt("th-sem-canal")
-        self.assertEqual(self.waiting(), frozenset({"a-1"}))
-        self.assertEqual(self.waiting(["a-2", "a-3"]), frozenset())
+        self.prompt("th-privada")
+        self.prompt("th-inexistente")
+        self.assertEqual(self.waiting(), frozenset({"a-1", "a-3", "a-6"}))
+        self.assertEqual(self.waiting(["a-2", "a-4"]), frozenset())
         self.assertNotIn(HIDDEN, repr(eo.read_channel_attention(a.CID, a.IDS)))
 
     def test_agent_to_agent_waiting_is_not_human_waiting(self):
@@ -66,7 +73,7 @@ class Query(a.Fixture):
         self.pair("a-1", "a-2")
         self.context("a-3", "th-2")
         self.prompt("th-2")
-        expected = ({"a-1": "codex"}, (("a-1", "a-2"),))
+        expected = ({"a-1": "codex", "a-3": "UNKNOWN"}, (("a-1", "a-2"),))
 
         def check(label, waiting):
             self.assertEqual(eo.read_channel_attention(a.CID, a.IDS)[1:], (*expected, waiting), label)
@@ -84,6 +91,116 @@ class Query(a.Fixture):
     def test_previous_snapshot_read_does_not_touch_messages(self):
         self.w.execute("DROP TABLE projection_thread_messages")
         self.assertEqual(len(eo.read_channel_snapshot(a.CID, a.IDS)), 3)
+
+
+class AnyContext(Prompts):
+    """v1.2.1: o canal define quem aparece; o estado de cada agente vale em qualquer canal ou conversa privada."""
+    CONTEXTS = (("canal configurado", a.CID), ("outro canal", "outro"), ("conversa privada", None))
+
+    def states(self):
+        """{agente: estado desenhado} pelo mesmo caminho do painel; um mascote por membro, sempre."""
+        _, active, _, waiting = eo.read_channel_attention(a.CID, a.IDS)
+        view = ed.build_view("Echo", "a-1", [(i, i) for i in a.IDS], active, waiting=waiting)
+        self.assertEqual([m.name for m in view.members], a.IDS)
+        return {m.name: m.state for m in view.members if m.state != "UNKNOWN"}
+
+    def finish(self, turn, status="completed"):
+        self.w.execute("UPDATE projection_turns SET status = ? WHERE turn_id = ?", (status, turn))
+
+    def answer(self, thread, status="answered"):
+        self.w.execute("UPDATE projection_thread_messages SET message_json = json_set(message_json, "
+                       "'$.questionPrompt.resolution', json(?)) WHERE thread_id = ?", (json.dumps({"status": status}), thread))
+
+    def test_a_running_turn_counts_in_each_context_and_ends_with_the_turn(self):
+        for label, channel in self.CONTEXTS:
+            with self.subTest(label):
+                _, turn = self.rb.work("a-2", cid=channel)
+                self.assertEqual(eo.read_channel_attention(a.CID, a.IDS)[1], {"a-2": "codex"})
+                self.assertEqual(eo._read_openbot(eo._roster_query(("id", a.CID)))[1][2][1][3:5], ("codex", eo.WORKING))
+                self.assertEqual(self.states(), {"a-2": eo.WORKING})
+                self.finish(turn)
+                self.assertEqual(self.states(), {})
+
+    def test_a_question_counts_in_each_context_until_it_is_resolved(self):
+        for label, channel in self.CONTEXTS:
+            for status in ("answered", "cancelled", "expired"):
+                with self.subTest(label, status=status):
+                    thread, turn = self.rb.work("a-3", cid=channel)
+                    self.prompt(thread, turn=turn)
+                    self.assertEqual(self.states(), {"a-3": eo.WAITING})
+                    self.answer(thread, status)
+                    self.assertEqual(self.states(), {"a-3": eo.WORKING})       # o turno continua depois da resposta
+                    self.finish(turn)
+                    self.assertEqual(self.states(), {})
+
+    def test_an_old_question_left_by_a_finished_turn_is_not_waiting(self):
+        for label, channel in self.CONTEXTS:
+            with self.subTest(label):
+                thread, turn = self.rb.work("a-3", cid=channel)
+                self.prompt(thread, turn=turn)
+                self.finish(turn, "interrupted")
+                self.assertEqual(self.states(), {})
+                self.w.execute("INSERT INTO projection_turns VALUES(?,?,?,?)", (turn + "-novo", thread, None, "running"))
+                self.w.execute("UPDATE projection_threads SET active_turn_id = ? WHERE thread_id = ?", (turn + "-novo", thread))
+                self.assertEqual(self.states(), {"a-3": eo.WORKING})           # turno novo não herda a pergunta velha
+                self.finish(turn + "-novo")
+
+    def test_simultaneous_activities_of_one_agent_keep_one_mascot_and_the_state_precedence(self):
+        turns = [self.rb.work("a-2", cid=channel) for _, channel in self.CONTEXTS]
+        self.assertEqual(self.states(), {"a-2": eo.WORKING})
+        self.assertEqual(eo.read_channel_attention(a.CID, a.IDS)[1], {"a-2": "codex"})
+        thread, turn = turns[2]
+        self.prompt(thread, turn=turn)
+        self.assertEqual(self.states(), {"a-2": eo.WAITING})                   # a pergunta vence os outros dois turnos
+        self.answer(thread)
+        self.assertEqual(self.states(), {"a-2": eo.WORKING})
+        for i, (_, turn) in enumerate(turns):
+            self.finish(turn)
+            self.assertEqual(self.states(), {"a-2": eo.WORKING} if i < 2 else {})
+        self.rb.work("a-2", provider="codex")
+        self.rb.work("a-2", cid=None, provider="claude")
+        self.assertEqual(eo.read_channel_attention(a.CID, a.IDS)[1], {"a-2": "UNKNOWN"})      # provedores divergentes
+
+    def test_agents_outside_the_composition_never_leave_the_database(self):
+        for _, channel in self.CONTEXTS:
+            thread, turn = self.rb.work("estranho", cid=channel)
+            self.prompt(thread, turn=turn)
+        self.assertEqual(eo.read_channel_attention(a.CID, a.IDS)[1:], ({}, (), frozenset()))
+        marks = ",".join("?" * len(a.IDS))
+        for query in (odb.Q_ROSTER_ACTIVE, odb.Q_WAITING):
+            self.assertEqual(self.w.execute(query.format(ids=marks), a.IDS).fetchall(), [])
+        for _ in range(300):                                                   # nem consomem o limite de turnos
+            self.rb.work("estranho", cid=None)
+        self.rb.work("a-2", cid=None)
+        self.assertEqual(self.states(), {"a-2": eo.WORKING})
+
+    def test_associations_stay_in_the_configured_channel(self):
+        parent = self.task("a-1", channel="outro")
+        self.task("a-2", parent, channel="outro")
+        self.rb.work("a-1", cid="outro")
+        self.rb.work("a-2", cid="outro")
+        self.assertEqual(eo.read_channel_attention(a.CID, a.IDS)[1:3], ({"a-1": "codex", "a-2": "codex"}, ()))
+        self.pair("a-1", "a-3")
+        self.assertEqual(eo.read_channel_attention(a.CID, a.IDS)[2], (("a-1", "a-3"),))
+
+    def test_activity_elsewhere_wakes_the_doze_and_its_end_restarts_the_count(self):
+        now, slot = [1000.0], es.Latest()
+        gen = eo.read_channel_attention(a.CID, a.IDS)[0]
+        acq = es.Acquirer(a.CID, a.IDS, gen, 1.0, slot, threading.Event(), clock=lambda: now[0], wall=lambda: now[0])
+
+        def doze(seconds):
+            for _ in range(seconds):
+                now[0] += 1
+                acq.step()
+            return slot.get().doze
+        for channel in ("outro", None):
+            with self.subTest(channel=channel):
+                self.assertIn("a-2", doze(302))
+                _, turn = self.rb.work("a-2", cid=channel)
+                self.assertEqual(doze(1), frozenset(a.IDS) - {"a-2"})
+                self.finish(turn)
+                self.assertNotIn("a-2", doze(299))
+                self.assertIn("a-2", doze(2))
 
 
 class Acquire(unittest.TestCase):

@@ -8,7 +8,7 @@ Cada agente. Cada evento. À vista.
   <img alt="OpenBot Echo" src="docs/assets/echo-logo-light.svg" width="320">
 </picture>
 
-O Echo é um monitor local e só de leitura para um painel TURZX de 5,2 polegadas, em USB. Ele desenha um canal do OpenBot como um Mission Control orbital. Não envia pedidos, não altera tarefas e não guarda texto de conversa.
+O Echo é um monitor local e só de leitura para um painel TURZX de 5,2 polegadas, em USB. Ele desenha os integrantes de um canal do OpenBot como um Mission Control orbital, com o estado de cada agente em qualquer canal ou conversa privada. Não envia pedidos, não altera tarefas e não guarda texto de conversa.
 
 ![Demo sintético. Mission Control com seis agentes, e CPU e RAM na barra do canal. Os quatro cartões suportados são Antigravity, Codex, Grok e OpenCode Go. Claude aparece como indisponível.](docs/assets/hero-mission-control.png)
 
@@ -30,19 +30,21 @@ Formas e estados: [docs/mascotinhos.md](docs/mascotinhos.md).
 
 | Na tela | Significado |
 |---|---|
-| Trabalhando | Há um turno em curso. A mesma expressão vale para todas as formas. |
-| ESPERANDO VOCÊ | O canal está esperando você. |
+| Trabalhando | O agente tem um turno em curso, em qualquer canal ou conversa privada. A mesma expressão vale para todas as formas. |
+| ESPERANDO VOCÊ | O agente tem uma pergunta esperando você, em qualquer canal ou conversa privada. |
 | UNKNOWN | Quieto por cinco minutos, depois um cochilo só visual. O rótulo continua UNKNOWN. |
 | Sem fonte | Pose parada. A atividade anterior fica oculta. O Echo continua. |
 | Provider Usage | Grok, Codex, OpenCode Go e Antigravity. |
 
-O rodapé ao vivo também pode mostrar Claude como indisponível. Claude não é um provedor suportado na v1.2.0.
+O rodapé ao vivo também pode mostrar Claude como indisponível. Claude não é um provedor suportado na v1.2.1.
 
 ## Como se liga
 
+O canal escolhido define quem aparece na tela. Os estados são globais por agente. As linhas entre agentes mostram só o trabalho dentro do canal escolhido.
+
 ```mermaid
 flowchart LR
-  canal[Canal do OpenBot] --> leitura[Cerca de uma vez por segundo]
+  canal[Integrantes de um canal do OpenBot, ativos em qualquer lugar] --> leitura[Cerca de uma vez por segundo]
   leitura --> quadro[Quadro orbital]
   ferramentas[Grok, Codex, OpenCode Go, Antigravity] --> quadro
   quadro --> painel[TURZX de 5,2 polegadas]

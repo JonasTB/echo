@@ -1,7 +1,7 @@
 """Echo: pipeline animado do Mission Control (aquisição a 1 s || desenho e envio a 15/10 FPS).
 
 Duas partes independentes, ligadas só por UM slot com o retrato mais recente (imutável, sem fila):
-  - Acquirer (thread): lê a atividade do canal no SQLite existente (consulta curta, conexão nova a cada leitura,
+  - Acquirer (thread): lê a atividade dos membros no SQLite existente (consulta curta, conexão nova a cada leitura,
     nunca compartilhada) e publica um Snapshot. Não depende do envio à tela.
   - laço de quadros (thread principal, o ÚNICO que fala com a tela): pega o retrato mais recente, aplica transições aos
     Animadores só quando o retrato muda, desenha e envia. Quadro estático idêntico não é reenviado. Prazo vencido

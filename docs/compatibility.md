@@ -2,7 +2,7 @@
 
 Declared requirements and checked environments are not the same thing.
 
-## Declared for v1.2.0
+## Declared for v1.2.1
 
 - Apple silicon Mac.
 - Python 3.11 or newer, from Homebrew. `/usr/bin/python3` is too old for the documented install.
@@ -22,7 +22,7 @@ The full reference install of v1.0.0 was checked on:
 
 That is the only validated environment. No other Python version and no other platform is claimed here, even if a unit test once ran there.
 
-v1.1.0 and v1.2.0 keep the same installer options, driver, and dependencies. What was checked on the panel is in the notes of each release.
+v1.1.0, v1.2.0, and v1.2.1 keep the same installer options, driver, and dependencies. What was checked on the panel is in the notes of each release.
 
 ## What CI checks
 
@@ -42,6 +42,6 @@ O que o projeto declara não é o que já foi comprovado.
 
 Declarado: Mac Apple silicon, Python 3.11 ou mais novo, uma TURZX de 5,2 polegadas, Ombro no commit pinado e hashes de dependência para macOS em Apple silicon.
 
-Comprovado na instalação completa de referência da v1.0.0: Apple silicon (M4), macOS 27.3 e Python 3.14.7 no serviço. Não há afirmação de suporte para outra versão de Python nem para outra plataforma. A v1.1.0 e a v1.2.0 mantêm as opções do instalador, o driver e as dependências. O que foi conferido na tela está nas notas de cada release.
+Comprovado na instalação completa de referência da v1.0.0: Apple silicon (M4), macOS 27.3 e Python 3.14.7 no serviço. Não há afirmação de suporte para outra versão de Python nem para outra plataforma. A v1.1.0, a v1.2.0 e a v1.2.1 mantêm as opções do instalador, o driver e as dependências. O que foi conferido na tela está nas notas de cada release.
 
 A CI hospedada, em macOS arm64 com Python 3.14.7, verifica a suíte, o driver pinado, os hashes da plataforma do runner, os assets e o instalador em uma pasta simulada, sem tela física, sem banco operacional e sem credencial. Ela não prova uma tela, um LaunchAgent nem um provedor reais. Detalhes: [ci.md](ci.md).

@@ -2,6 +2,15 @@
 
 Notable changes to OpenBot Echo. Dates use the public release. This file does not rebuild the checkpoint history. See [docs/checkpoints.md](docs/checkpoints.md) for a short index of decisions that shipped in v1.0.0.
 
+## 1.2.1
+
+Agent states are now global. The panel layout, the installer options, the Ombro driver, and the dependencies are the same as in 1.2.0.
+
+### Fixed
+
+- Agents on the panel no longer look asleep while they work in another channel or in a private chat. The selected channel still defines who is on the panel. Working and waiting now count in any channel or private chat, only for those agents. Links between agents still come only from the selected channel.
+- A question counts as waiting only while the turn that asked it is running, so a question left by a finished turn does not ask for attention.
+
 ## 1.2.0
 
 CPU and RAM of this Mac on the panel. The installer options, the Ombro driver, and the dependencies are the same as in 1.1.0.

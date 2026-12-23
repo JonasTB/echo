@@ -15,22 +15,22 @@ import test_echo_associations as a
 eo, odb = a.eo, a.odb
 CID, IDS = a.CID, a.IDS
 SECRET = "SEGREDO-FORA-DO-CONTRATO"
-MESSAGES = "CREATE TABLE projection_thread_messages(thread_id TEXT, item_type TEXT, message_json TEXT);"
+MESSAGES = "CREATE TABLE projection_thread_messages(thread_id TEXT, turn_id TEXT, item_type TEXT, message_json TEXT);"
 LINK_INDEX = "channel_tasks_channel"
 UNKNOWN_FIELD = "coluna_ausente"
 
 ACTIVITY = {
     "projection_turns": {"turn_id", "thread_id", "provider_session_id", "status"},
     "projection_threads": {"thread_id", "agent_id", "active_turn_id"},
-    "projection_channel_contexts": {"thread_id", "agent_id", "channel_id"},
     "projection_provider_sessions": {"id", "thread_id", "provider"},
 }
-TURNS = {**ACTIVITY, "projection_agents": {"agent_id", "agent_json"}, "projection_channels": {"channel_id", "channel_json"}}
-ROSTER = {**TURNS, "projection_agents": {"agent_id", "agent_json", "model"}}
+TURNS = {**ACTIVITY, "projection_channel_contexts": {"thread_id", "agent_id", "channel_id"},
+         "projection_agents": {"agent_id", "agent_json"}, "projection_channels": {"channel_id", "channel_json"}}
+ROSTER = {**ACTIVITY, "projection_agents": {"agent_id", "agent_json", "model"}, "projection_channels": {"channel_id", "channel_json"}}
 LINKS = {"projection_channels": {"channel_id", "channel_json"},
          "projection_channel_tasks": {"task_id", "channel_id", "task_json"}}
-WAIT = {"projection_thread_messages": {"thread_id", "item_type", "message_json"}}
-FULL = {**ROSTER, **LINKS, **WAIT}
+WAIT = {"projection_thread_messages": {"thread_id", "turn_id", "item_type", "message_json"}}
+FULL = {**TURNS, **ROSTER, **LINKS, **WAIT}
 
 
 def turns():
@@ -51,11 +51,11 @@ def attention():
 
 
 CORE = ((turns, TURNS), (roster, ROSTER), (activity, ACTIVITY), (attention, ACTIVITY))
-WORKING, PAIRS, WAITING = {"a-1": "codex"}, (("a-1", "a-2"),), frozenset({"a-3"})
+WORKING, PAIRS, WAITING = {"a-1": "codex"}, (("a-1", "a-2"),), frozenset({"a-1"})
 
 
 class Contract(a.Fixture):
-    """a-1 trabalha (codex), a-2 tem tarefa filha de a-1 e a-3 aguarda o humano."""
+    """a-1 trabalha (codex) e aguarda o humano no mesmo turno; a-2 tem tarefa filha de a-1."""
 
     def setUp(self):
         super().setUp()
@@ -64,18 +64,13 @@ class Contract(a.Fixture):
             patch.start()
             self.addCleanup(patch.stop)
         self.w.executescript(MESSAGES)
-        self.rb.work("a-1")
+        self.message(*self.rb.work("a-1"), json.dumps({"text": SECRET, "questionPrompt": {"resolution": None}}))
         self.pair("a-1", "a-2")
-        self.asks("a-3", "th-3")
         self.assertEqual(attention(), (WORKING, PAIRS, WAITING))       # todo teste parte de uma leitura comprovadamente saudável
 
-    def asks(self, aid, thread):
-        self.w.execute("INSERT INTO projection_threads(thread_id, agent_id) VALUES(?,?)", (thread, aid))
-        self.w.execute("INSERT INTO projection_channel_contexts(thread_id, agent_id, channel_id) VALUES(?,?,?)", (thread, aid, CID))
-        self.message(thread, json.dumps({"text": SECRET, "questionPrompt": {"resolution": None}}))
-
-    def message(self, thread, raw, kind="question_prompt"):
-        self.w.execute("INSERT INTO projection_thread_messages(thread_id, item_type, message_json) VALUES(?,?,?)", (thread, kind, raw))
+    def message(self, thread, turn, raw, kind="question_prompt"):
+        self.w.execute("INSERT INTO projection_thread_messages(thread_id, turn_id, item_type, message_json) VALUES(?,?,?,?)",
+                       (thread, turn, kind, raw))
 
     def everything(self):
         return turns(), roster(), activity(), attention()
@@ -218,21 +213,20 @@ class Wait(Contract):
         self.assertEqual(attention(), (WORKING, PAIRS, WAITING))
 
     def test_invalid_or_unknown_messages_never_mean_waiting_and_do_not_hide_a_valid_one(self):
-        self.asks("a-4", "th-4")
-        self.w.execute("DELETE FROM projection_thread_messages WHERE thread_id = 'th-4'")
+        th4, working = self.rb.work("a-4"), {**WORKING, "a-4": "codex"}
         for raw in (None, "", "{quebrado", b"\xff\x00", "[]", "null", "7", "{}", '{"questionPrompt": null}', '{"questionPrompt": []}',
                     '{"questionPrompt": {}}', '{"questionPrompt": {"resolution": false}}',
                     '{"questionPrompt": {"resolution": "estado-novo"}}'):
             with self.subTest(raw=raw):
-                self.message("th-4", raw)
-                self.assertEqual(attention(), (WORKING, PAIRS, WAITING))
+                self.message(*th4, raw)
+                self.assertEqual(attention(), (working, PAIRS, WAITING))
         pending = '{"questionPrompt": {"resolution": null}}'
         for kind in (None, "", "QUESTION_PROMPT", "tipo-novo", 7, b"question_prompt"):
             with self.subTest(kind=kind):
-                self.message("th-4", pending, kind)
-                self.assertEqual(attention(), (WORKING, PAIRS, WAITING))
-        self.message("th-4", pending)                                   # controle: só a forma conhecida conta
-        self.assertEqual(attention(), (WORKING, PAIRS, WAITING | {"a-4"}))
+                self.message(*th4, pending, kind)
+                self.assertEqual(attention(), (working, PAIRS, WAITING))
+        self.message(*th4, pending)                                     # controle: só a forma conhecida conta
+        self.assertEqual(attention(), (working, PAIRS, WAITING | {"a-4"}))
 
     def test_both_optional_steps_can_fail_together_but_never_hide_a_core_failure(self):
         self.w.execute("DROP TABLE projection_channel_tasks")
@@ -259,7 +253,7 @@ class Values(Contract):
         for value in ("completed", "RUNNING", " running", "estado-novo", "", None, 1, b"running"):
             with self.subTest(value=value):
                 self.w.execute("UPDATE projection_turns SET status = ?", (value,))
-                self.assertEqual((turns(), attention()), ([], ({}, PAIRS, WAITING)))
+                self.assertEqual((turns(), attention()), ([], ({}, PAIRS, frozenset())))   # sem turno, a pergunta é antiga
                 self.assertEqual({m[4] for m in roster()[2]}, {eo.UNKNOWN})
         code, out, err = self.rb.ob.run_ob()
         self.assertEqual((code, err), (0, ""))

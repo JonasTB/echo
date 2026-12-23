@@ -232,7 +232,6 @@ ROSTER_REQUIRED = {
     "projection_agents": ("agent_id", "agent_json", "model"),
     "projection_turns": ("turn_id", "thread_id", "provider_session_id", "status"),
     "projection_threads": ("thread_id", "agent_id", "active_turn_id"),
-    "projection_channel_contexts": ("thread_id", "agent_id", "channel_id"),
     "projection_provider_sessions": ("id", "thread_id", "provider"),
 }
 Q_ROSTER_BY_ID = "SELECT channel_id FROM projection_channels WHERE channel_id = ? LIMIT 2"
@@ -246,11 +245,11 @@ Q_ROSTER_HEAD = ("SELECT CASE WHEN json_type(channel_json, '$.name') = 'text' TH
 Q_ROSTER_MEMBERS = ("SELECT m.type, CASE WHEN m.type = 'object' THEN json_type(m.value, '$.agentId') END, "
                     "CASE WHEN m.type = 'object' THEN json_extract(m.value, '$.agentId') END "
                     "FROM projection_channels c, json_each(c.channel_json, '$.members') m WHERE c.channel_id = ? LIMIT 65")
+# Atividade global por agente: vale em qualquer canal ou conversa privada, só para os membros da composição.
 Q_ROSTER_ACTIVE = ("SELECT th.agent_id, t.turn_id, ps.provider FROM projection_turns t "
                    "JOIN projection_threads th ON th.active_turn_id = t.turn_id AND th.thread_id = t.thread_id "
-                   "JOIN projection_channel_contexts cc ON cc.thread_id = th.thread_id AND cc.agent_id = th.agent_id AND cc.channel_id = ? "
                    "LEFT JOIN projection_provider_sessions ps ON ps.id = t.provider_session_id AND ps.thread_id = th.thread_id "
-                   "WHERE t.status = 'running' LIMIT 257")
+                   "WHERE t.status = 'running' AND th.agent_id IN ({ids}) LIMIT 257")
 
 
 # Cor do perfil (só renderização): `avatarColor` (#rrggbb minúsculo estrito) > `avatarHue` oficial (OpenBot 0.86.1) > paleta
@@ -322,7 +321,7 @@ def _roster_query(selector: Tuple[str, str]):
                     agents[aid] = (aname, model, resolve_avatar_color(ct, color, ht, hue))
             if set(agents) != set(ids):
                 raise SourceError("evidência incoerente: membro sem agente correspondente")
-            active = conn.execute(Q_ROSTER_ACTIVE, (cid,)).fetchall()
+            active = conn.execute(Q_ROSTER_ACTIVE.format(ids=",".join("?" * len(ids))), ids).fetchall()
             check()
         finally:
             conn.execute("ROLLBACK")
@@ -336,7 +335,7 @@ def _roster_query(selector: Tuple[str, str]):
 
 
 def _working(active: List[tuple], ids: set) -> Dict[str, str]:
-    """Membros com turno running comprovado neste canal -> provedor efetivo (UNKNOWN se os turnos divergem)."""
+    """Membros com turno running comprovado, em qualquer contexto -> provedor efetivo (UNKNOWN se os turnos divergem)."""
     if len(active) > 256:
         raise SourceError("evidência incoerente: turnos em excesso")
     per_turn: Dict[Tuple[str, str], List[tuple]] = {}
@@ -422,22 +421,25 @@ def _associations(conn: sqlite3.Connection, check: Callable[[], None], cid: str,
 
 # CP 017-D: perguntas e cartões aguardando o humano. Só o dono sai do banco: `message_json` é apenas testado
 # (tipo do item e resolução ainda nula); título, texto, opções e respostas nunca são selecionados.
+# Vale em qualquer canal ou conversa privada, mas só no turno em execução: a pergunta mantém o próprio turno aberto, então
+# a que sobrou de um turno encerrado é antiga, e o histórico das conversas não é percorrido.
 WAIT_BUDGET_S = 0.1        # teto cooperativo da etapa, dentro de BUDGET_S
 WAIT_REQUIRED = {
-    "projection_thread_messages": ("thread_id", "item_type", "message_json"),
+    "projection_thread_messages": ("thread_id", "turn_id", "item_type", "message_json"),
 }
 Q_WAITING = (
-    "SELECT DISTINCT cc.agent_id FROM projection_channel_contexts cc "
-    "JOIN projection_threads th ON th.thread_id = cc.thread_id AND th.agent_id = cc.agent_id "
-    "CROSS JOIN projection_thread_messages m ON m.thread_id = cc.thread_id "
-    "WHERE cc.channel_id = ? AND cc.agent_id IN ({ids}) AND m.item_type = 'question_prompt' "
+    "SELECT DISTINCT th.agent_id FROM projection_turns t "
+    "JOIN projection_threads th ON th.active_turn_id = t.turn_id AND th.thread_id = t.thread_id "
+    "CROSS JOIN projection_thread_messages m ON m.thread_id = t.thread_id AND m.turn_id = t.turn_id "
+    "WHERE t.status = 'running' AND th.agent_id IN ({ids}) AND m.item_type = 'question_prompt' "
     "AND CASE WHEN json_valid(m.message_json) THEN json_type(m.message_json, '$.questionPrompt') = 'object' "
     "AND json_type(m.message_json, '$.questionPrompt.resolution') = 'null' END")
 
 
-def _waiting(conn: sqlite3.Connection, check: Callable[[], None], cid: str, ids: List[str]) -> FrozenSet[str]:
-    """Membros exibidos com pergunta pendente neste canal. Etapa isolada: qualquer falha local (esquema diferente, tempo
-    esgotado) devolve vazio, ou seja, o comportamento anterior; o orçamento global segue fatal para a leitura inteira."""
+def _waiting(conn: sqlite3.Connection, check: Callable[[], None], ids: List[str]) -> FrozenSet[str]:
+    """Membros exibidos com pergunta pendente no turno em execução, em qualquer contexto. Etapa isolada: qualquer falha
+    local (esquema diferente, tempo esgotado) devolve vazio, ou seja, o comportamento anterior; o orçamento global segue
+    fatal para a leitura inteira."""
     if not ids:
         return frozenset()
     limit = time.monotonic() + WAIT_BUDGET_S
@@ -452,7 +454,7 @@ def _waiting(conn: sqlite3.Connection, check: Callable[[], None], cid: str, ids:
     conn.set_progress_handler(interrupt, 1000)
     try:
         _check_source(conn, WAIT_REQUIRED)
-        rows = conn.execute(Q_WAITING.format(ids=",".join("?" * len(ids))), (cid, *ids))
+        rows = conn.execute(Q_WAITING.format(ids=",".join("?" * len(ids))), ids)
         found = frozenset(row[0] for row in rows)
         if time.monotonic() > limit:
             found = frozenset()
@@ -465,20 +467,21 @@ def _waiting(conn: sqlite3.Connection, check: Callable[[], None], cid: str, ids:
 
 
 def _activity_query(cid: str, ids: List[str], links: bool = False, attention: bool = False):
-    """Atividade (turnos running) do canal e dos membros já carregados; a composição exibida não é relida.
+    """Atividade (turnos running) dos membros já carregados, em qualquer contexto; a composição exibida não é relida.
 
-    Com `links`, a mesma transação lê depois as associações e devolve (atividade, pares ou None).
+    Com `links`, a mesma transação lê depois as associações e devolve (atividade, pares ou None);
+    só elas continuam restritas ao canal `cid`.
     """
     def run(conn: sqlite3.Connection, check: Callable[[], None]):
         conn.execute("BEGIN")
         try:
             _check_source(conn, {k: ROSTER_REQUIRED[k] for k in (
-                "projection_turns", "projection_threads", "projection_channel_contexts", "projection_provider_sessions")})
+                "projection_turns", "projection_threads", "projection_provider_sessions")})
             _check_turn_ids(conn)
             check()
-            active = conn.execute(Q_ROSTER_ACTIVE, (cid,)).fetchall()
+            active = conn.execute(Q_ROSTER_ACTIVE.format(ids=",".join("?" * len(ids))), ids).fetchall()
             check()
-            waiting = _waiting(conn, check, cid, ids) if attention else frozenset()
+            waiting = _waiting(conn, check, ids) if attention else frozenset()
             pairs = _associations(conn, check, cid, ids) if links else None
         finally:
             conn.execute("ROLLBACK")
