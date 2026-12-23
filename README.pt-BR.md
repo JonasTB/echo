@@ -34,7 +34,7 @@ Formas e estados: [docs/mascotinhos.md](docs/mascotinhos.md).
 | Sem fonte | Pose parada. A atividade anterior fica oculta. O Echo continua. |
 | Provider Usage | Grok, Codex, OpenCode Go e Antigravity. |
 
-O rodapé ao vivo também pode mostrar Claude como indisponível. Claude não é um provedor suportado na v1.1.0.
+O rodapé ao vivo também pode mostrar Claude como indisponível. Claude não é um provedor suportado na v1.2.0.
 
 ## Como se liga
 

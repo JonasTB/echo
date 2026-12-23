@@ -101,7 +101,7 @@ The driver is three pinned files from Ombro Screen: `logging_config.py`, `usb_di
 | macOS | Global CPU ticks and memory counters | List processes, keep history, or send them anywhere |
 | Ombro driver | Push pixels to one TURZX 5.2 inch panel | Talk to any other display |
 
-Claude Code quota is not a source in v1.1.0.
+Claude Code quota is not a source in v1.2.0.
 
 ## States
 
@@ -117,7 +117,7 @@ A new activity interrupts the doze on the next read.
 
 ## Outside this version
 
-Claude Code quota, a celebration pose, a quota alert, extra performance work, and the 3.5 inch panel are not part of v1.1.0.
+Claude Code quota, a celebration pose, a quota alert, extra performance work, and the 3.5 inch panel are not part of v1.2.0.
 
 ## Português
 

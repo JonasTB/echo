@@ -2,7 +2,9 @@
 
 Notable changes to OpenBot Echo. Dates use the public release. This file does not rebuild the checkpoint history. See [docs/checkpoints.md](docs/checkpoints.md) for a short index of decisions that shipped in v1.0.0.
 
-## Unreleased (1.2.0)
+## 1.2.0
+
+CPU and RAM of this Mac on the panel. The installer options, the Ombro driver, and the dependencies are the same as in 1.1.0.
 
 ### Added
 
